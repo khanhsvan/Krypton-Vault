@@ -73,6 +73,7 @@ fun DeviceMigrationScreen(
   currentSettings: SecuritySettings,
   onAutoReadImei: () -> Unit,
   onDialCheckClick: () -> Unit,
+  onOpenAboutPhoneClick: () -> Unit,
   onCompleteMigration: (
     newImei: String,
     newRecoveryPin: String,
@@ -167,6 +168,7 @@ fun DeviceMigrationScreen(
           imeiMode = state.imeiMode,
           onAutoReadClick = onAutoReadImei,
           onDialCheckClick = onDialCheckClick,
+          onOpenAboutPhoneClick = onOpenAboutPhoneClick,
           onSubmitIme = {},
         )
 

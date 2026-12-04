@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -201,104 +202,130 @@ private fun KryptonVaultApp(
     }
 
   val openDialerForImei: () -> Unit = {
-    val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:*%2306%23"))
+    val intent = Intent(Intent.ACTION_DIAL)
+    runCatching { context.startActivity(intent) }
+      .onSuccess {
+        scope.launch {
+          snackbarHostState.showSnackbar("Dial *#06# on the keypad to view your device IMEI")
+        }
+      }
+      .onFailure {
+        scope.launch {
+          snackbarHostState.showSnackbar("Open your Phone app and dial *#06# to view IMEI.")
+        }
+      }
+  }
+
+  val openAboutPhoneForImei: () -> Unit = {
+    val intent = Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)
     runCatching { context.startActivity(intent) }.onFailure {
       scope.launch {
-        snackbarHostState.showSnackbar("Open your Phone dialer and dial *#06# to view IMEI.")
+        snackbarHostState.showSnackbar("Open Settings → About phone to check your IMEI.")
       }
     }
   }
 
-  AnimatedContent(
-    targetState = sessionState,
-    contentKey = { it::class },
-    label = "VaultSessionTransition",
-  ) { currentState ->
-    when (currentState) {
-      is VaultSessionState.Loading -> {
-        ObsidianBackdrop {
-          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Column(
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-              CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-              Text(
-                text = "Inspecting SD card vault…",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
+  Box(modifier = Modifier.fillMaxSize()) {
+    AnimatedContent(
+      targetState = sessionState,
+      contentKey = { it::class },
+      label = "VaultSessionTransition",
+    ) { currentState ->
+      when (currentState) {
+        is VaultSessionState.Loading -> {
+          ObsidianBackdrop {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+              Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                Text(
+                  text = "Inspecting SD card vault…",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
             }
           }
         }
-      }
 
-      is VaultSessionState.NeedsFolderSetup -> {
-        SetupScreen(
-          errorMessage = currentState.errorMessage,
-          themeMode = securitySettings.themeMode,
-          onCycleThemeMode = viewModel::cycleThemeMode,
-          onSelectSdFolder = { folderPickerLauncher.launch(null) },
-        )
-      }
+        is VaultSessionState.NeedsFolderSetup -> {
+          SetupScreen(
+            errorMessage = currentState.errorMessage,
+            themeMode = securitySettings.themeMode,
+            onCycleThemeMode = viewModel::cycleThemeMode,
+            onSelectSdFolder = { folderPickerLauncher.launch(null) },
+          )
+        }
 
-      is VaultSessionState.Locked -> {
-        LockScreen(
-          state = currentState,
-          themeMode = securitySettings.themeMode,
-          onCycleThemeMode = viewModel::cycleThemeMode,
-          onCreateVault = { imei, pin, recPin ->
-            viewModel.createNewVault(imei, pin, recPin)
-          },
-          onUnlockWithImei = { imei, pin -> viewModel.unlockWithImei(imei, pin) },
-          onRecoverWithPin = { recPin -> viewModel.recoverWithPinForNewDevice(recPin) },
-          onAutoReadImei = {
-            phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
-          },
-          onDialCheckClick = openDialerForImei,
-          onChangeSdFolder = { folderPickerLauncher.launch(null) },
-        )
-      }
+        is VaultSessionState.Locked -> {
+          LockScreen(
+            state = currentState,
+            themeMode = securitySettings.themeMode,
+            onCycleThemeMode = viewModel::cycleThemeMode,
+            onCreateVault = { imei, pin, recPin ->
+              viewModel.createNewVault(imei, pin, recPin)
+            },
+            onUnlockWithImei = { imei, pin -> viewModel.unlockWithImei(imei, pin) },
+            onRecoverWithPin = { recPin -> viewModel.recoverWithPinForNewDevice(recPin) },
+            onAutoReadImei = {
+              phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
+            },
+            onDialCheckClick = openDialerForImei,
+            onOpenAboutPhoneClick = openAboutPhoneForImei,
+            onChangeSdFolder = { folderPickerLauncher.launch(null) },
+          )
+        }
 
-      is VaultSessionState.NeedsDeviceMigration -> {
-        DeviceMigrationScreen(
-          state = currentState,
-          currentSettings = securitySettings,
-          onAutoReadImei = {
-            phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
-          },
-          onDialCheckClick = openDialerForImei,
-          onCompleteMigration = { newImei, newRecPin, newSecPin, autoLock, lockBg ->
-            viewModel.completeDeviceMigration(
-              newImeiInput = newImei,
-              newRecoveryPinInput = newRecPin,
-              newSecondaryPinInput = newSecPin,
-              autoLockDuration = autoLock,
-              lockOnBackground = lockBg,
-            )
-          },
-          onCancel = viewModel::cancelMigrationAndLock,
-        )
-      }
+        is VaultSessionState.NeedsDeviceMigration -> {
+          DeviceMigrationScreen(
+            state = currentState,
+            currentSettings = securitySettings,
+            onAutoReadImei = {
+              phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
+            },
+            onDialCheckClick = openDialerForImei,
+            onOpenAboutPhoneClick = openAboutPhoneForImei,
+            onCompleteMigration = { newImei, newRecPin, newSecPin, autoLock, lockBg ->
+              viewModel.completeDeviceMigration(
+                newImeiInput = newImei,
+                newRecoveryPinInput = newRecPin,
+                newSecondaryPinInput = newSecPin,
+                autoLockDuration = autoLock,
+                lockOnBackground = lockBg,
+              )
+            },
+            onCancel = viewModel::cancelMigrationAndLock,
+          )
+        }
 
-      is VaultSessionState.Unlocked -> {
-        UnlockedVaultScaffold(
-          state = currentState,
-          securitySettings = securitySettings,
-          generatorState = generatorState,
-          snackbarHostState = snackbarHostState,
-          viewModel = viewModel,
-          onRelocateSdFolder = { folderPickerLauncher.launch(null) },
-          onExportEncryptedCopy = { exportFileLauncher.launch(SafVaultStore.VAULT_FILE_NAME) },
-          onCopyText = { label, value ->
-            val clipboard =
-              context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
-            viewModel.recordUserInteraction()
-            scope.launch { snackbarHostState.showSnackbar("$label copied to clipboard") }
-          },
-        )
+        is VaultSessionState.Unlocked -> {
+          UnlockedVaultScaffold(
+            state = currentState,
+            securitySettings = securitySettings,
+            generatorState = generatorState,
+            snackbarHostState = snackbarHostState,
+            viewModel = viewModel,
+            onRelocateSdFolder = { folderPickerLauncher.launch(null) },
+            onExportEncryptedCopy = { exportFileLauncher.launch(SafVaultStore.VAULT_FILE_NAME) },
+            onCopyText = { label, value ->
+              val clipboard =
+                context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+              clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
+              viewModel.recordUserInteraction()
+              scope.launch { snackbarHostState.showSnackbar("$label copied to clipboard") }
+            },
+          )
+        }
       }
+    }
+
+    if (sessionState !is VaultSessionState.Unlocked) {
+      SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp),
+      )
     }
   }
 }

@@ -89,6 +89,7 @@ fun LockScreen(
   onRecoverWithPin: (recoveryPin: String) -> Unit,
   onAutoReadImei: () -> Unit,
   onDialCheckClick: () -> Unit,
+  onOpenAboutPhoneClick: () -> Unit,
   onChangeSdFolder: () -> Unit,
 ) {
   var imeiInput by rememberSaveable { mutableStateOf(state.detectedImei.orEmpty()) }
@@ -385,6 +386,7 @@ fun LockScreen(
             imeiMode = state.imeiMode,
             onAutoReadClick = onAutoReadImei,
             onDialCheckClick = onDialCheckClick,
+            onOpenAboutPhoneClick = onOpenAboutPhoneClick,
             onSubmitIme = {
               if (canSubmit) {
                 if (state.isCreatingNew) {

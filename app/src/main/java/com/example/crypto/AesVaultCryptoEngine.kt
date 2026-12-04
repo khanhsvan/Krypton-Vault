@@ -12,7 +12,9 @@ import java.security.SecureRandom
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.Mac
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 class VaultAuthenticationException(message: String, cause: Throwable? = null) :
@@ -299,6 +301,20 @@ class AesVaultCryptoEngine(
     iterations: Int,
     keyLengthBytes: Int,
   ): ByteArray {
+    // Prefer native Conscrypt/JCE PBKDF2WithHmacSHA256 (API 26+ & JVM) for ~100x faster C execution
+    val passwordChars = String(password, StandardCharsets.UTF_8).toCharArray()
+    val nativeKey =
+      runCatching {
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val spec = PBEKeySpec(passwordChars, salt, iterations, keyLengthBytes * 8)
+        factory.generateSecret(spec).encoded
+      }.getOrNull()
+    passwordChars.fill('\u0000')
+    if (nativeKey != null && nativeKey.size == keyLengthBytes) {
+      return nativeKey
+    }
+
+    // Fallback RFC 2898 PBKDF2-HMAC-SHA256 for Android API 24-25
     val mac = Mac.getInstance(HMAC_SHA256)
     mac.init(SecretKeySpec(password, HMAC_SHA256))
     val hashLen = mac.macLength

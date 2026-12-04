@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PermDeviceInformation
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.SimCard
@@ -153,6 +156,7 @@ fun CipherStatusBadge(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ImeiInputCard(
   imeiValue: String,
@@ -160,6 +164,7 @@ fun ImeiInputCard(
   imeiMode: ImeiAcquisitionMode,
   onAutoReadClick: () -> Unit,
   onDialCheckClick: () -> Unit,
+  onOpenAboutPhoneClick: () -> Unit,
   onSubmitIme: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -310,14 +315,15 @@ fun ImeiInputCard(
           ),
       )
 
-      Row(
+      FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         if (imeiMode != ImeiAcquisitionMode.MANUAL_VERIFICATION_ANDROID_10_PLUS) {
           OutlinedButton(
             onClick = onAutoReadClick,
-            modifier = Modifier.weight(1f).testTag("auto_read_imei_button"),
+            modifier = Modifier.testTag("auto_read_imei_button"),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
           ) {
             Icon(
@@ -332,10 +338,28 @@ fun ImeiInputCard(
         AssistChip(
           onClick = onDialCheckClick,
           modifier = Modifier.testTag("dial_imei_chip"),
-          label = { Text("Dial *#06#") },
+          label = { Text("Open Dialer (*#06#)") },
           leadingIcon = {
             Icon(
               imageVector = Icons.Filled.Dialpad,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+          },
+          colors =
+            AssistChipDefaults.assistChipColors(
+              containerColor = MaterialTheme.colorScheme.surfaceContainer,
+              labelColor = MaterialTheme.colorScheme.onSurface,
+              leadingIconContentColor = MaterialTheme.colorScheme.primary,
+            ),
+        )
+        AssistChip(
+          onClick = onOpenAboutPhoneClick,
+          modifier = Modifier.testTag("about_phone_imei_chip"),
+          label = { Text("About Phone IMEI") },
+          leadingIcon = {
+            Icon(
+              imageVector = Icons.Filled.PermDeviceInformation,
               contentDescription = null,
               modifier = Modifier.size(16.dp),
             )
