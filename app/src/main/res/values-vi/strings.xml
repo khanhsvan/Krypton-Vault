@@ -224,6 +224,14 @@
     <string name="rotate_dialog_recovery_pin_label">Mã PIN khôi phục (tối thiểu 6 ký tự)</string>
     <string name="rotate_dialog_confirm">Tạo lại khóa két</string>
     <string name="cancel_action">Hủy</string>
+    <string name="about_card_title">Thông tin &amp; Minh bạch quyền riêng tư</string>
+    <string name="about_version_label">Phiên bản</string>
+    <string name="about_network_label">Mạng &amp; Theo dõi</string>
+    <string name="about_network_val">Ngoại tuyến 100% • Không quảng cáo, không theo dõi</string>
+    <string name="about_permissions_label">Quyền hệ thống</string>
+    <string name="about_permissions_keystore">Không cần quyền (Android 10+ Keystore)</string>
+    <string name="about_permissions_imei">Trạng thái điện thoại tùy chọn (chỉ đọc IMEI Android 7–9)</string>
+    <string name="about_release_note">Để phân phối công khai không bị cảnh báo bản thử nghiệm, hãy ký tệp APK/AAB phát hành bằng khóa riêng của bạn hoặc đăng lên Google Play.</string>
 
     <!-- System / ViewModel Messages -->
     <string name="msg_perm_denied_imei">Quyền bị từ chối. Nhập 15 chữ số IMEI từ *#06#.</string>

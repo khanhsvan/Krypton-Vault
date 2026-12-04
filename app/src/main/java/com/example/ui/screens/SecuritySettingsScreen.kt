@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
@@ -56,6 +57,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.crypto.ImeiValidator
 import com.example.model.AppThemeMode
@@ -501,6 +503,58 @@ fun SecuritySettingsScreen(
           AuditRow(
             stringResource(R.string.audit_persistence_label),
             stringResource(R.string.audit_persistence_val),
+          )
+        }
+      }
+
+      // About & Privacy Disclosure Card
+      Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = MaterialTheme.shapes.medium,
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Info,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = stringResource(R.string.about_card_title),
+              style = MaterialTheme.typography.titleMedium,
+            )
+          }
+          AuditRow(
+            stringResource(R.string.about_version_label),
+            "${stringResource(R.string.app_name)} v${BuildConfig.VERSION_NAME}",
+          )
+          AuditRow(
+            stringResource(R.string.about_network_label),
+            stringResource(R.string.about_network_val),
+          )
+          AuditRow(
+            stringResource(R.string.about_permissions_label),
+            stringResource(
+              if (targetBindingType == DeviceBindingType.ANDROID_KEYSTORE) {
+                R.string.about_permissions_keystore
+              } else {
+                R.string.about_permissions_imei
+              }
+            ),
+          )
+          Text(
+            text = stringResource(R.string.about_release_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
       }

@@ -224,6 +224,14 @@
     <string name="rotate_dialog_recovery_pin_label">Recovery PIN (6+ chars)</string>
     <string name="rotate_dialog_confirm">Re-Key Vault</string>
     <string name="cancel_action">Cancel</string>
+    <string name="about_card_title">About &amp; Privacy Disclosure</string>
+    <string name="about_version_label">Version</string>
+    <string name="about_network_label">Network &amp; Telemetry</string>
+    <string name="about_network_val">100% Offline • Zero Ads &amp; Zero Trackers</string>
+    <string name="about_permissions_label">Permissions</string>
+    <string name="about_permissions_keystore">None required (Android 10+ Keystore)</string>
+    <string name="about_permissions_imei">Optional phone state (Android 7–9 IMEI only)</string>
+    <string name="about_release_note">For public distribution without debug warnings, build a release-signed APK/AAB with your own keystore or publish on Google Play.</string>
 
     <!-- System / ViewModel Messages -->
     <string name="msg_perm_denied_imei">Permission denied. Enter your 15-digit IMEI from *#06#.</string>
