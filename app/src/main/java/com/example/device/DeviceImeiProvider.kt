@@ -8,9 +8,11 @@ import android.os.Build
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import com.example.crypto.ImeiValidator
+import com.example.model.DeviceBindingType
 import com.example.model.ImeiAcquisitionMode
 
 data class ImeiProbeResult(
+  val preferredBindingType: DeviceBindingType,
   val mode: ImeiAcquisitionMode,
   val autoReadImei: String?,
 )
@@ -19,42 +21,43 @@ class DeviceImeiProvider(private val context: Context) {
 
   @SuppressLint("HardwareIds", "MissingPermission")
   fun probeDeviceImei(): ImeiProbeResult {
+    // Android 10+ (API 29+): use hardware-backed Android Keystore instead of IMEI
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      return ImeiProbeResult(
+        preferredBindingType = DeviceBindingType.ANDROID_KEYSTORE,
+        mode = ImeiAcquisitionMode.ANDROID_KEYSTORE_HARDWARE,
+        autoReadImei = null,
+      )
+    }
+
+    // Android 9 and below (API < 29): keep reading hardware IMEI via TelephonyManager
     val hasPermission =
       ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) ==
         PackageManager.PERMISSION_GRANTED
 
+    if (!hasPermission) {
+      return ImeiProbeResult(
+        preferredBindingType = DeviceBindingType.IMEI,
+        mode = ImeiAcquisitionMode.AUTO_READ_NEEDS_PERMISSION,
+        autoReadImei = null,
+      )
+    }
+
     val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-      if (!hasPermission) {
-        return ImeiProbeResult(
-          mode = ImeiAcquisitionMode.AUTO_READ_NEEDS_PERMISSION,
-          autoReadImei = null,
-        )
-      }
-      val read = readImeiSafely(telephony)
-      return if (read != null) {
-        ImeiProbeResult(mode = ImeiAcquisitionMode.AUTO_READ_AVAILABLE, autoReadImei = read)
-      } else {
-        ImeiProbeResult(
-          mode = ImeiAcquisitionMode.MANUAL_VERIFICATION_ANDROID_10_PLUS,
-          autoReadImei = null,
-        )
-      }
+    val read = readImeiSafely(telephony)
+    return if (read != null) {
+      ImeiProbeResult(
+        preferredBindingType = DeviceBindingType.IMEI,
+        mode = ImeiAcquisitionMode.AUTO_READ_AVAILABLE,
+        autoReadImei = read,
+      )
+    } else {
+      ImeiProbeResult(
+        preferredBindingType = DeviceBindingType.IMEI,
+        mode = ImeiAcquisitionMode.MANUAL_VERIFICATION_FALLBACK,
+        autoReadImei = null,
+      )
     }
-
-    // Android 10+ (API 29+): attempt read only if privileged/device-owner allows, otherwise fallback
-    if (hasPermission) {
-      val read = readImeiSafely(telephony)
-      if (read != null) {
-        return ImeiProbeResult(mode = ImeiAcquisitionMode.AUTO_READ_AVAILABLE, autoReadImei = read)
-      }
-    }
-
-    return ImeiProbeResult(
-      mode = ImeiAcquisitionMode.MANUAL_VERIFICATION_ANDROID_10_PLUS,
-      autoReadImei = null,
-    )
   }
 
   @Suppress("DEPRECATION")

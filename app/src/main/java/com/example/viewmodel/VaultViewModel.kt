@@ -1,9 +1,14 @@
 package com.example.viewmodel
 
+import android.content.Context
 import android.net.Uri
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.crypto.AesVaultCryptoEngine
+import com.example.crypto.DeviceBindingCredential
+import com.example.crypto.HardwareDeviceKeyManager
 import com.example.crypto.ImeiValidator
 import com.example.crypto.PasswordGenerator
 import com.example.crypto.PasswordOptions
@@ -15,6 +20,7 @@ import com.example.model.AccountCategory
 import com.example.model.AccountEntry
 import com.example.model.AppThemeMode
 import com.example.model.AutoLockDuration
+import com.example.model.DeviceBindingType
 import com.example.model.EncryptedVaultEnvelope
 import com.example.model.SecuritySettings
 import com.example.model.VaultFolderInfo
@@ -22,6 +28,7 @@ import com.example.model.VaultSessionState
 import com.example.model.VaultTab
 import com.example.storage.SafVaultStore
 import com.example.storage.VaultPreferencesStore
+import com.example.util.AppLocaleHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -53,10 +60,12 @@ data class GeneratorUiState(
 }
 
 class VaultViewModel(
+  private val appContext: Context,
   private val cryptoEngine: AesVaultCryptoEngine,
   private val safStore: SafVaultStore,
   private val prefsStore: VaultPreferencesStore,
   private val imeiProvider: DeviceImeiProvider,
+  private val hardwareKeyManager: HardwareDeviceKeyManager,
 ) : ViewModel() {
 
   private val _sessionState = MutableStateFlow<VaultSessionState>(VaultSessionState.Loading)
@@ -73,14 +82,21 @@ class VaultViewModel(
     MutableStateFlow(GeneratorUiState.from(PasswordOptions()))
   val generatorState: StateFlow<GeneratorUiState> = _generatorState.asStateFlow()
 
+  private val _lockEventCounter = MutableStateFlow(0L)
+  val lockEventCounter: StateFlow<Long> = _lockEventCounter.asStateFlow()
+
   // Active 256-bit DEK and envelope template held strictly in memory while unlocked
   private var activeDek: ByteArray? = null
   private var activeEnvelope: EncryptedVaultEnvelope? = null
   private var autoLockJob: Job? = null
+  private var lockoutJob: Job? = null
 
   init {
     initializeVault()
   }
+
+  private fun str(@StringRes resId: Int, vararg args: Any): String =
+    AppLocaleHelper.wrapContext(appContext).getString(resId, *args)
 
   fun initializeVault() {
     viewModelScope.launch {
@@ -95,7 +111,7 @@ class VaultViewModel(
         prefsStore.setPersistedTreeUri(null)
         _sessionState.value =
           VaultSessionState.NeedsFolderSetup(
-            errorMessage = "SD card folder permission expired. Please select your vault folder again."
+            errorMessage = str(R.string.msg_folder_expired)
           )
         return@launch
       }
@@ -122,7 +138,7 @@ class VaultViewModel(
             current.copy(
               folderInfo = newFolderInfo,
               lastSavedAt = System.currentTimeMillis(),
-              statusBanner = "Vault migrated & encrypted on ${newFolderInfo.displayLabel}",
+              statusBanner = str(R.string.msg_vault_migrated, newFolderInfo.displayLabel),
             )
           recordUserInteraction()
         } else {
@@ -132,7 +148,7 @@ class VaultViewModel(
       } catch (e: Exception) {
         _sessionState.value =
           VaultSessionState.NeedsFolderSetup(
-            errorMessage = "Could not access selected folder: ${e.message ?: "Unknown error"}"
+            errorMessage = str(R.string.msg_folder_access_error, e.message ?: "Unknown")
           )
       }
     }
@@ -143,11 +159,21 @@ class VaultViewModel(
     when (val current = _sessionState.value) {
       is VaultSessionState.Locked -> {
         _sessionState.value =
-          current.copy(imeiMode = probe.mode, detectedImei = probe.autoReadImei, errorMessage = null)
+          current.copy(
+            preferredBindingType = probe.preferredBindingType,
+            imeiMode = probe.mode,
+            detectedImei = probe.autoReadImei,
+            errorMessage = null,
+          )
       }
       is VaultSessionState.NeedsDeviceMigration -> {
         _sessionState.value =
-          current.copy(imeiMode = probe.mode, detectedImei = probe.autoReadImei, errorMessage = null)
+          current.copy(
+            targetBindingType = probe.preferredBindingType,
+            imeiMode = probe.mode,
+            detectedImei = probe.autoReadImei,
+            errorMessage = null,
+          )
       }
       else -> Unit
     }
@@ -155,24 +181,25 @@ class VaultViewModel(
 
   fun createNewVault(
     imeiInput: String,
-    secondaryPinInput: String?,
+    ownerPinInput: String,
     recoveryPinInput: String,
   ) {
     val current = _sessionState.value as? VaultSessionState.Locked ?: return
+    if (current.isBusy) return
+    val useKeystore = current.preferredBindingType == DeviceBindingType.ANDROID_KEYSTORE
     val normalizedImei = ImeiValidator.normalize(imeiInput)
-    if (!ImeiValidator.isValidImei(normalizedImei)) {
-      _sessionState.value =
-        current.copy(
-          errorMessage = "Enter a valid 15-digit IMEI (dial *#06# to verify your device IMEI)."
-        )
+    if (!useKeystore && !ImeiValidator.isValidImei(normalizedImei)) {
+      _sessionState.value = current.copy(errorMessage = str(R.string.msg_invalid_imei))
+      return
+    }
+    val cleanOwnerPin = ownerPinInput.trim()
+    if (cleanOwnerPin.length < 4) {
+      _sessionState.value = current.copy(errorMessage = str(R.string.msg_owner_pin_short))
       return
     }
     val cleanRecoveryPin = recoveryPinInput.trim()
     if (cleanRecoveryPin.length < 6) {
-      _sessionState.value =
-        current.copy(
-          errorMessage = "Recovery PIN must be at least 6 characters for new-device recovery."
-        )
+      _sessionState.value = current.copy(errorMessage = str(R.string.msg_recovery_pin_short))
       return
     }
 
@@ -181,46 +208,69 @@ class VaultViewModel(
       try {
         val treeUri = Uri.parse(current.folderInfo.treeUriString)
         val initialAccounts = emptyList<AccountEntry>()
+        val binding =
+          if (useKeystore) {
+            val secretHex = getOrCreateHardwareSecretHex(forceRotate = false)
+            DeviceBindingCredential.HardwareKey(secretHex)
+          } else {
+            DeviceBindingCredential.Imei(normalizedImei)
+          }
+
         val (envelope, dek) =
           withContext(Dispatchers.Default) {
             cryptoEngine.createEncryptedVault(
               accounts = initialAccounts,
               credentials =
                 VaultCredentials(
-                  imei = normalizedImei,
-                  secondaryPin = secondaryPinInput,
+                  binding = binding,
+                  secondaryPin = cleanOwnerPin,
                   recoveryPin = cleanRecoveryPin,
                 ),
             )
           }
         val updatedFolder = safStore.writeEnvelope(treeUri, envelope)
+        prefsStore.clearFailedAttempts()
         enterUnlockedState(updatedFolder, initialAccounts, dek, envelope)
       } catch (e: Exception) {
         _sessionState.value =
           current.copy(
             isBusy = false,
-            errorMessage = "Failed to initialize SD card vault: ${e.message ?: "Unknown error"}",
+            errorMessage = str(R.string.msg_create_failed, e.message ?: "Unknown"),
           )
       }
     }
   }
 
-  fun unlockWithImei(imeiInput: String, secondaryPinInput: String?) {
+  fun unlockVault(imeiInput: String, ownerPinInput: String?) {
     val current = _sessionState.value as? VaultSessionState.Locked ?: return
-    val normalizedImei = ImeiValidator.normalize(imeiInput)
-    if (!ImeiValidator.isValidImei(normalizedImei)) {
+    if (current.isBusy) return
+    if (current.lockoutSecondsRemaining > 0) {
       _sessionState.value =
         current.copy(
-          errorMessage = "Enter a valid 15-digit IMEI (dial *#06# to check your device IMEI)."
+          errorMessage = str(R.string.msg_locked_out_wait, current.lockoutSecondsRemaining)
         )
       return
     }
 
-    val cleanPin = secondaryPinInput?.trim()?.takeIf { it.isNotEmpty() }
-    if (current.folderInfo.existingEnvelope?.hasSecondaryPin == true && cleanPin == null) {
-      _sessionState.value =
-        current.copy(errorMessage = "Master PIN is required alongside your device IMEI.")
-      return
+    val existingBinding =
+      current.folderInfo.existingEnvelope?.deviceBindingType ?: DeviceBindingType.IMEI
+    val cleanPin = ownerPinInput?.trim()?.takeIf { it.isNotEmpty() }
+
+    if (existingBinding == DeviceBindingType.ANDROID_KEYSTORE) {
+      if (cleanPin == null) {
+        _sessionState.value = current.copy(errorMessage = str(R.string.msg_owner_pin_required))
+        return
+      }
+    } else {
+      val normalizedImei = ImeiValidator.normalize(imeiInput)
+      if (!ImeiValidator.isValidImei(normalizedImei)) {
+        _sessionState.value = current.copy(errorMessage = str(R.string.msg_invalid_imei))
+        return
+      }
+      if (current.folderInfo.existingEnvelope?.hasSecondaryPin == true && cleanPin == null) {
+        _sessionState.value = current.copy(errorMessage = str(R.string.msg_owner_pin_required_imei))
+        return
+      }
     }
 
     viewModelScope.launch {
@@ -229,33 +279,64 @@ class VaultViewModel(
         val treeUri = Uri.parse(current.folderInfo.treeUriString)
         val envelope = safStore.readEnvelope(treeUri)
         val session =
-          withContext(Dispatchers.Default) {
-            cryptoEngine.decryptWithImei(envelope, normalizedImei, cleanPin)
+          if (envelope.deviceBindingType == DeviceBindingType.ANDROID_KEYSTORE) {
+            val sealedToken = prefsStore.getSealedHardwareToken()
+            val secretHex =
+              withContext(Dispatchers.Default) {
+                hardwareKeyManager.unsealDeviceSecret(sealedToken)
+              }
+            if (secretHex == null) {
+              _sessionState.value =
+                current.copy(
+                  isBusy = false,
+                  hasLocalKeystoreToken = false,
+                  errorMessage = str(R.string.msg_keystore_missing),
+                )
+              return@launch
+            }
+            withContext(Dispatchers.Default) {
+              cryptoEngine.decryptWithHardwareKey(
+                envelope = envelope,
+                deviceSecretHex = secretHex,
+                ownerPin = cleanPin.orEmpty(),
+              )
+            }
+          } else {
+            val normalizedImei = ImeiValidator.normalize(imeiInput)
+            withContext(Dispatchers.Default) {
+              cryptoEngine.decryptWithImei(envelope, normalizedImei, cleanPin)
+            }
           }
+
+        prefsStore.clearFailedAttempts()
+        lockoutJob?.cancel()
         enterUnlockedState(current.folderInfo, session.accounts, session.dekBytes, envelope)
-      } catch (e: VaultAuthenticationException) {
-        _sessionState.value =
-          current.copy(isBusy = false, errorMessage = e.message ?: "IMEI authentication failed.")
+      } catch (_: VaultAuthenticationException) {
+        handleAuthenticationFailure(current, str(R.string.msg_auth_failed))
       } catch (e: Exception) {
         _sessionState.value =
           current.copy(
             isBusy = false,
-            errorMessage = "SD card vault error: ${e.message ?: "Unable to read file."}",
+            errorMessage = str(R.string.msg_sd_read_error, e.message ?: "Unknown"),
           )
       }
     }
   }
 
-  /**
-   * Unlocks an existing SD card vault on a new device (or after reinstall) using the Recovery PIN,
-   * then routes into NeedsDeviceMigration so the user binds the new device IMEI and updates all security.
-   */
   fun recoverWithPinForNewDevice(recoveryPinInput: String) {
     val current = _sessionState.value as? VaultSessionState.Locked ?: return
+    if (current.isBusy) return
+    if (current.lockoutSecondsRemaining > 0) {
+      _sessionState.value =
+        current.copy(
+          errorMessage = str(R.string.msg_locked_out_wait, current.lockoutSecondsRemaining)
+        )
+      return
+    }
+
     val cleanPin = recoveryPinInput.trim()
     if (cleanPin.length < 6) {
-      _sessionState.value =
-        current.copy(errorMessage = "Enter your 6+ character Recovery PIN to recover accounts.")
+      _sessionState.value = current.copy(errorMessage = str(R.string.msg_recovery_pin_enter))
       return
     }
 
@@ -268,50 +349,52 @@ class VaultViewModel(
           withContext(Dispatchers.Default) {
             cryptoEngine.decryptWithRecoveryPin(envelope, cleanPin)
           }
+        prefsStore.clearFailedAttempts()
+        lockoutJob?.cancel()
         val probe = imeiProvider.probeDeviceImei()
         _sessionState.value =
           VaultSessionState.NeedsDeviceMigration(
             folderInfo = current.folderInfo,
             recoveredAccounts = recoveredAccounts,
+            targetBindingType = probe.preferredBindingType,
             imeiMode = probe.mode,
             detectedImei = probe.autoReadImei,
           )
-      } catch (e: VaultAuthenticationException) {
-        _sessionState.value =
-          current.copy(isBusy = false, errorMessage = e.message ?: "Recovery PIN rejected.")
+      } catch (_: VaultAuthenticationException) {
+        handleAuthenticationFailure(current, str(R.string.msg_recovery_pin_rejected))
       } catch (e: Exception) {
         _sessionState.value =
           current.copy(
             isBusy = false,
-            errorMessage = "Recovery failed: ${e.message ?: "Unable to read SD card vault."}",
+            errorMessage = str(R.string.msg_recovery_failed, e.message ?: "Unknown"),
           )
       }
     }
   }
 
-  /**
-   * Completes cross-device migration after Recovery PIN unlock: generates a brand-new 256-bit DEK,
-   * binds the new device IMEI, sets the updated Recovery PIN & optional local Master PIN,
-   * applies updated auto-lock preferences, and writes the re-keyed vault back to SD card.
-   */
   fun completeDeviceMigration(
     newImeiInput: String,
     newRecoveryPinInput: String,
-    newSecondaryPinInput: String?,
+    newOwnerPinInput: String,
     autoLockDuration: AutoLockDuration,
     lockOnBackground: Boolean,
   ) {
     val current = _sessionState.value as? VaultSessionState.NeedsDeviceMigration ?: return
+    if (current.isBusy) return
+    val useKeystore = current.targetBindingType == DeviceBindingType.ANDROID_KEYSTORE
     val normalizedImei = ImeiValidator.normalize(newImeiInput)
-    if (!ImeiValidator.isValidImei(normalizedImei)) {
-      _sessionState.value =
-        current.copy(errorMessage = "Enter a valid 15-digit IMEI for this new device (*#06#).")
+    if (!useKeystore && !ImeiValidator.isValidImei(normalizedImei)) {
+      _sessionState.value = current.copy(errorMessage = str(R.string.msg_invalid_imei))
+      return
+    }
+    val cleanOwnerPin = newOwnerPinInput.trim()
+    if (cleanOwnerPin.length < 4) {
+      _sessionState.value = current.copy(errorMessage = str(R.string.msg_owner_pin_short))
       return
     }
     val cleanRecoveryPin = newRecoveryPinInput.trim()
     if (cleanRecoveryPin.length < 6) {
-      _sessionState.value =
-        current.copy(errorMessage = "Updated Recovery PIN must be at least 6 characters.")
+      _sessionState.value = current.copy(errorMessage = str(R.string.msg_recovery_pin_short))
       return
     }
 
@@ -321,6 +404,14 @@ class VaultViewModel(
         prefsStore.updateAutoLock(autoLockDuration)
         prefsStore.updateLockOnBackground(lockOnBackground)
 
+        val binding =
+          if (useKeystore) {
+            val secretHex = getOrCreateHardwareSecretHex(forceRotate = false)
+            DeviceBindingCredential.HardwareKey(secretHex)
+          } else {
+            DeviceBindingCredential.Imei(normalizedImei)
+          }
+
         val treeUri = Uri.parse(current.folderInfo.treeUriString)
         val (newEnvelope, newDek) =
           withContext(Dispatchers.Default) {
@@ -328,8 +419,8 @@ class VaultViewModel(
               accounts = current.recoveredAccounts,
               credentials =
                 VaultCredentials(
-                  imei = normalizedImei,
-                  secondaryPin = newSecondaryPinInput,
+                  binding = binding,
+                  secondaryPin = cleanOwnerPin,
                   recoveryPin = cleanRecoveryPin,
                 ),
             )
@@ -340,43 +431,53 @@ class VaultViewModel(
           accounts = current.recoveredAccounts,
           dek = newDek,
           envelope = newEnvelope,
-          initialBanner =
-            "Recovered ${current.recoveredAccounts.size} accounts & re-encrypted for new device",
+          initialBanner = str(R.string.msg_migration_success, current.recoveredAccounts.size),
         )
       } catch (e: Exception) {
         _sessionState.value =
           current.copy(
             isBusy = false,
-            errorMessage = "Failed to re-key vault: ${e.message ?: "Unknown error"}",
+            errorMessage = str(R.string.msg_rekey_failed, e.message ?: "Unknown"),
           )
       }
     }
   }
 
-  /**
-   * Rotates the underlying 256-bit AES vault key and updates IMEI, Recovery PIN, and optional
-   * Master PIN from Security Settings while unlocked.
-   */
   fun rotateSecurityCredentials(
     newImeiInput: String,
     newRecoveryPinInput: String,
-    newSecondaryPinInput: String?,
+    newOwnerPinInput: String,
     onResult: (success: Boolean, message: String) -> Unit,
   ) {
     val current = _sessionState.value as? VaultSessionState.Unlocked ?: return
+    val probe = imeiProvider.probeDeviceImei()
+    val useKeystore = probe.preferredBindingType == DeviceBindingType.ANDROID_KEYSTORE
     val normalizedImei = ImeiValidator.normalize(newImeiInput)
-    if (!ImeiValidator.isValidImei(normalizedImei)) {
-      onResult(false, "Enter a valid 15-digit Luhn IMEI.")
+    if (!useKeystore && !ImeiValidator.isValidImei(normalizedImei)) {
+      onResult(false, str(R.string.msg_invalid_imei))
+      return
+    }
+    val cleanOwnerPin = newOwnerPinInput.trim()
+    if (cleanOwnerPin.length < 4) {
+      onResult(false, str(R.string.msg_owner_pin_short))
       return
     }
     val cleanRecoveryPin = newRecoveryPinInput.trim()
     if (cleanRecoveryPin.length < 6) {
-      onResult(false, "Recovery PIN must be at least 6 characters.")
+      onResult(false, str(R.string.msg_recovery_pin_short))
       return
     }
 
     viewModelScope.launch {
       try {
+        val binding =
+          if (useKeystore) {
+            val freshSecretHex = getOrCreateHardwareSecretHex(forceRotate = true)
+            DeviceBindingCredential.HardwareKey(freshSecretHex)
+          } else {
+            DeviceBindingCredential.Imei(normalizedImei)
+          }
+
         val treeUri = Uri.parse(current.folderInfo.treeUriString)
         val (newEnvelope, newDek) =
           withContext(Dispatchers.Default) {
@@ -384,8 +485,8 @@ class VaultViewModel(
               accounts = current.accounts,
               credentials =
                 VaultCredentials(
-                  imei = normalizedImei,
-                  secondaryPin = newSecondaryPinInput,
+                  binding = binding,
+                  secondaryPin = cleanOwnerPin,
                   recoveryPin = cleanRecoveryPin,
                 ),
             )
@@ -400,40 +501,31 @@ class VaultViewModel(
           latest.copy(
             folderInfo = updatedFolder,
             lastSavedAt = System.currentTimeMillis(),
-            statusBanner = "AES-256 vault key & security credentials rotated on SD card",
+            statusBanner = str(R.string.msg_rotate_success_banner),
           )
         recordUserInteraction()
-        onResult(true, "Security credentials updated and SD card vault re-keyed.")
+        onResult(true, str(R.string.msg_rotate_success_result))
       } catch (e: Exception) {
-        onResult(false, "Failed to update security: ${e.message ?: "Unknown error"}")
+        onResult(false, str(R.string.msg_rotate_failed, e.message ?: "Unknown"))
       }
     }
   }
 
   fun cancelMigrationAndLock() {
     val current = _sessionState.value as? VaultSessionState.NeedsDeviceMigration ?: return
-    val probe = imeiProvider.probeDeviceImei()
-    _sessionState.value =
-      VaultSessionState.Locked(
-        folderInfo = current.folderInfo,
-        imeiMode = probe.mode,
-        detectedImei = probe.autoReadImei,
-        isCreatingNew = false,
-      )
+    viewModelScope.launch {
+      emitLockedState(current.folderInfo)
+    }
   }
 
   fun lockVault() {
     val current = _sessionState.value
     clearSessionSecrets()
+    _lockEventCounter.value = _lockEventCounter.value + 1L
     if (current is VaultSessionState.Unlocked) {
-      val probe = imeiProvider.probeDeviceImei()
-      _sessionState.value =
-        VaultSessionState.Locked(
-          folderInfo = current.folderInfo,
-          imeiMode = probe.mode,
-          detectedImei = probe.autoReadImei,
-          isCreatingNew = !current.folderInfo.vaultExists,
-        )
+      viewModelScope.launch {
+        emitLockedState(current.folderInfo)
+      }
     }
   }
 
@@ -486,7 +578,7 @@ class VaultViewModel(
       updatedAccounts = updatedList,
       dek = dek,
       template = template,
-      banner = if (isNew) "Encrypted & saved to SD card" else "Account updated on SD card",
+      banner = str(if (isNew) R.string.msg_account_saved else R.string.msg_account_updated),
     )
   }
 
@@ -501,7 +593,7 @@ class VaultViewModel(
       updatedAccounts = updatedList,
       dek = dek,
       template = template,
-      banner = "Account removed & SD card vault re-encrypted",
+      banner = str(R.string.msg_account_deleted),
     )
   }
 
@@ -517,10 +609,12 @@ class VaultViewModel(
           }
         safStore.exportEnvelopeToUri(destinationUri, envelope)
         val latest = _sessionState.value as? VaultSessionState.Unlocked ?: return@launch
-        _sessionState.value = latest.copy(statusBanner = "Encrypted AES-256 backup exported")
+        _sessionState.value = latest.copy(statusBanner = str(R.string.msg_export_success))
+        recordUserInteraction()
       } catch (e: Exception) {
         val latest = _sessionState.value as? VaultSessionState.Unlocked ?: return@launch
-        _sessionState.value = latest.copy(statusBanner = "Export failed: ${e.message}")
+        _sessionState.value =
+          latest.copy(statusBanner = str(R.string.msg_export_failed, e.message ?: "Unknown"))
       }
     }
   }
@@ -568,9 +662,31 @@ class VaultViewModel(
   fun recordUserInteraction() {
     val current = _sessionState.value as? VaultSessionState.Unlocked ?: return
     val duration = securitySettings.value.autoLockDuration
-    if (duration != AutoLockDuration.NEVER) {
-      _sessionState.value = current.copy(autoLockSecondsRemaining = duration.seconds)
-      restartAutoLockTimer(duration)
+    _sessionState.value = current.copy(autoLockSecondsRemaining = duration.seconds)
+    restartAutoLockTimer(duration)
+  }
+
+  private suspend fun getOrCreateHardwareSecretHex(forceRotate: Boolean): String {
+    if (!forceRotate) {
+      val existingToken = prefsStore.getSealedHardwareToken()
+      val unsealed =
+        withContext(Dispatchers.Default) {
+          hardwareKeyManager.unsealDeviceSecret(existingToken)
+        }
+      if (unsealed != null) return unsealed
+    }
+    val (secretHex, sealedToken) =
+      withContext(Dispatchers.Default) {
+        hardwareKeyManager.createAndSealNewDeviceSecret()
+      }
+    prefsStore.saveSealedHardwareToken(sealedToken)
+    return secretHex
+  }
+
+  private suspend fun hasValidLocalKeystoreToken(): Boolean {
+    val existingToken = prefsStore.getSealedHardwareToken() ?: return false
+    return withContext(Dispatchers.Default) {
+      hardwareKeyManager.unsealDeviceSecret(existingToken) != null
     }
   }
 
@@ -606,7 +722,7 @@ class VaultViewModel(
         _sessionState.value =
           latest.copy(
             isSaving = false,
-            statusBanner = "SD card write failed: ${e.message ?: "Check storage access"}",
+            statusBanner = str(R.string.msg_sd_write_failed, e.message ?: "Unknown"),
           )
       }
     }
@@ -615,20 +731,84 @@ class VaultViewModel(
   private suspend fun inspectAndEnterLockedState(treeUri: Uri) {
     try {
       val info = safStore.inspectFolder(treeUri)
-      val probe = imeiProvider.probeDeviceImei()
-      _sessionState.value =
-        VaultSessionState.Locked(
-          folderInfo = info,
-          imeiMode = probe.mode,
-          detectedImei = probe.autoReadImei,
-          isCreatingNew = !info.vaultExists,
-        )
+      emitLockedState(info)
     } catch (e: Exception) {
       _sessionState.value =
         VaultSessionState.NeedsFolderSetup(
-          errorMessage = "Unable to inspect SD card folder: ${e.message ?: "Unknown error"}"
+          errorMessage = str(R.string.msg_inspect_failed, e.message ?: "Unknown")
         )
     }
+  }
+
+  private suspend fun emitLockedState(info: VaultFolderInfo) {
+    val probe = imeiProvider.probeDeviceImei()
+    val hasToken =
+      if (probe.preferredBindingType == DeviceBindingType.ANDROID_KEYSTORE) {
+        hasValidLocalKeystoreToken()
+      } else {
+        false
+      }
+    val lockout = prefsStore.getLockoutRecord()
+    val remaining = computeRemainingSeconds(lockout.lockoutUntilEpochMs)
+    _sessionState.value =
+      VaultSessionState.Locked(
+        folderInfo = info,
+        preferredBindingType = probe.preferredBindingType,
+        hasLocalKeystoreToken = hasToken,
+        imeiMode = probe.mode,
+        detectedImei = probe.autoReadImei,
+        isCreatingNew = !info.vaultExists,
+        failedAttempts = lockout.failedAttempts,
+        lockoutSecondsRemaining = remaining,
+      )
+    if (remaining > 0) {
+      startLockoutTicker(remaining)
+    }
+  }
+
+  private suspend fun handleAuthenticationFailure(
+    current: VaultSessionState.Locked,
+    baseMessage: String,
+  ) {
+    val updated = prefsStore.recordFailedAttempt()
+    val remaining = computeRemainingSeconds(updated.lockoutUntilEpochMs)
+    val errorText =
+      if (remaining > 0) {
+        str(R.string.msg_lockout_triggered, baseMessage, remaining)
+      } else {
+        str(R.string.msg_attempts_remaining, baseMessage, 3 - updated.failedAttempts)
+      }
+    _sessionState.value =
+      current.copy(
+        isBusy = false,
+        errorMessage = errorText,
+        failedAttempts = updated.failedAttempts,
+        lockoutSecondsRemaining = remaining,
+      )
+    if (remaining > 0) {
+      startLockoutTicker(remaining)
+    }
+  }
+
+  private fun startLockoutTicker(initialSeconds: Int) {
+    lockoutJob?.cancel()
+    lockoutJob =
+      viewModelScope.launch {
+        var remaining = initialSeconds
+        while (remaining > 0) {
+          delay(1_000L)
+          remaining -= 1
+          val current = _sessionState.value as? VaultSessionState.Locked ?: return@launch
+          _sessionState.value = current.copy(lockoutSecondsRemaining = remaining)
+        }
+        val current = _sessionState.value as? VaultSessionState.Locked ?: return@launch
+        _sessionState.value = current.copy(lockoutSecondsRemaining = 0, errorMessage = null)
+      }
+  }
+
+  private fun computeRemainingSeconds(lockoutUntilEpochMs: Long): Int {
+    val diffMs = (lockoutUntilEpochMs - System.currentTimeMillis()).coerceAtMost(900_000L)
+    return if (diffMs > 0L) ((diffMs + 999L) / 1_000L).toInt() else 0
   }
 
   private fun enterUnlockedState(
@@ -655,7 +835,6 @@ class VaultViewModel(
 
   private fun restartAutoLockTimer(duration: AutoLockDuration) {
     autoLockJob?.cancel()
-    if (duration == AutoLockDuration.NEVER) return
     autoLockJob =
       viewModelScope.launch {
         var remaining = duration.seconds
@@ -679,6 +858,7 @@ class VaultViewModel(
 
   override fun onCleared() {
     clearSessionSecrets()
+    lockoutJob?.cancel()
     super.onCleared()
   }
 }

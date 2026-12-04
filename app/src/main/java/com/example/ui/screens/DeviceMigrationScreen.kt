@@ -54,16 +54,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.crypto.ImeiValidator
 import com.example.model.AutoLockDuration
+import com.example.model.DeviceBindingType
 import com.example.model.SecuritySettings
 import com.example.model.VaultSessionState
+import com.example.ui.components.HardwareKeyStatusCard
 import com.example.ui.components.ImeiInputCard
 import com.example.ui.components.ObsidianBackdrop
+import com.example.ui.components.localizedAutoLockLabel
 import com.example.ui.theme.JetBrainsMonoFamily
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -77,7 +82,7 @@ fun DeviceMigrationScreen(
   onCompleteMigration: (
     newImei: String,
     newRecoveryPin: String,
-    newSecondaryPin: String?,
+    newOwnerPin: String,
     autoLockDuration: AutoLockDuration,
     lockOnBackground: Boolean,
   ) -> Unit,
@@ -87,11 +92,11 @@ fun DeviceMigrationScreen(
     onCancel()
   }
 
+  val useKeystore = state.targetBindingType == DeviceBindingType.ANDROID_KEYSTORE
   var newImei by rememberSaveable { mutableStateOf(state.detectedImei.orEmpty()) }
+  var newOwnerPin by rememberSaveable { mutableStateOf("") }
   var newRecoveryPin by rememberSaveable { mutableStateOf("") }
   var confirmRecoveryPin by rememberSaveable { mutableStateOf("") }
-  var enableSecondaryPin by rememberSaveable { mutableStateOf(false) }
-  var newSecondaryPin by rememberSaveable { mutableStateOf("") }
   var autoLock by rememberSaveable { mutableStateOf(currentSettings.autoLockDuration) }
   var lockOnBackground by rememberSaveable { mutableStateOf(currentSettings.lockOnBackground) }
   var showPins by remember { mutableStateOf(false) }
@@ -103,10 +108,11 @@ fun DeviceMigrationScreen(
     }
   }
 
-  val imeiReady = ImeiValidator.isValidImei(newImei)
-  val pinReady = newRecoveryPin.trim().length >= 6 && newRecoveryPin.trim() == confirmRecoveryPin.trim()
-  val secondaryReady = !enableSecondaryPin || newSecondaryPin.trim().isNotEmpty()
-  val canSubmit = imeiReady && pinReady && secondaryReady && !state.isBusy
+  val deviceBindingReady = useKeystore || ImeiValidator.isValidImei(newImei)
+  val ownerPinReady = newOwnerPin.trim().length >= 4
+  val recoveryPinReady =
+    newRecoveryPin.trim().length >= 6 && newRecoveryPin.trim() == confirmRecoveryPin.trim()
+  val canSubmit = deviceBindingReady && ownerPinReady && recoveryPinReady && !state.isBusy
 
   ObsidianBackdrop {
     Column(
@@ -143,13 +149,19 @@ fun DeviceMigrationScreen(
             )
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
               Text(
-                text = "Recovered ${state.recoveredAccounts.size} Account(s)",
+                text = stringResource(R.string.migration_recovered_title, state.recoveredAccounts.size),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
               )
               Text(
                 text =
-                  "Bind this new device's IMEI and update your Recovery PIN & security settings to generate a fresh AES-256 vault key on your SD card.",
+                  stringResource(
+                    if (useKeystore) {
+                      R.string.migration_recovered_keystore_desc
+                    } else {
+                      R.string.migration_recovered_imei_desc
+                    }
+                  ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
               )
@@ -158,21 +170,25 @@ fun DeviceMigrationScreen(
         }
 
         Text(
-          text = "Update New Device Security",
+          text = stringResource(R.string.migration_header),
           style = MaterialTheme.typography.headlineMedium,
         )
 
-        ImeiInputCard(
-          imeiValue = newImei,
-          onImeiChange = { newImei = it },
-          imeiMode = state.imeiMode,
-          onAutoReadClick = onAutoReadImei,
-          onDialCheckClick = onDialCheckClick,
-          onOpenAboutPhoneClick = onOpenAboutPhoneClick,
-          onSubmitIme = {},
-        )
+        if (useKeystore) {
+          HardwareKeyStatusCard(isReady = true, isCreatingNew = true)
+        } else {
+          ImeiInputCard(
+            imeiValue = newImei,
+            onImeiChange = { newImei = it },
+            imeiMode = state.imeiMode,
+            onAutoReadClick = onAutoReadImei,
+            onDialCheckClick = onDialCheckClick,
+            onOpenAboutPhoneClick = onOpenAboutPhoneClick,
+            onSubmitIme = {},
+          )
+        }
 
-        // New Recovery PIN + Optional Master PIN
+        // Mandatory Owner Master PIN + New Recovery PIN
         Card(
           modifier = Modifier.fillMaxWidth(),
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -194,29 +210,63 @@ fun DeviceMigrationScreen(
                 modifier = Modifier.size(18.dp),
               )
               Text(
-                text = "Update Recovery & Access PINs",
+                text = stringResource(R.string.migration_pins_title),
                 style = MaterialTheme.typography.titleMedium,
               )
             }
+            Text(
+              text =
+                stringResource(
+                  if (useKeystore) R.string.migration_pins_keystore_desc else R.string.migration_pins_imei_desc
+                ),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             OutlinedTextField(
-              value = newRecoveryPin,
-              onValueChange = { newRecoveryPin = it },
-              modifier = Modifier.fillMaxWidth().testTag("migration_recovery_pin_input"),
-              label = { Text("New Recovery PIN (min 6 characters)") },
+              value = newOwnerPin,
+              onValueChange = { newOwnerPin = it },
+              modifier = Modifier.fillMaxWidth().testTag("migration_secondary_pin_input"),
+              label = { Text(stringResource(R.string.migration_owner_pin_label)) },
               singleLine = true,
-              textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFamily),
-              visualTransformation =
-                if (showPins) VisualTransformation.None else PasswordVisualTransformation(),
+              isError = newOwnerPin.isNotEmpty() && newOwnerPin.trim().length < 4,
+              supportingText =
+                if (newOwnerPin.isNotEmpty() && newOwnerPin.trim().length < 4) {
+                  { Text(stringResource(R.string.pin_min_4_error)) }
+                } else {
+                  null
+                },
+              leadingIcon = { Icon(imageVector = Icons.Filled.Key, contentDescription = null) },
               trailingIcon = {
                 IconButton(onClick = { showPins = !showPins }) {
                   Icon(
                     imageVector =
                       if (showPins) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                    contentDescription = if (showPins) "Hide PINs" else "Show PINs",
+                    contentDescription =
+                      stringResource(if (showPins) R.string.hide_pin_cd else R.string.show_pin_cd),
                   )
                 }
               },
+              textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFamily),
+              visualTransformation =
+                if (showPins) VisualTransformation.None else PasswordVisualTransformation(),
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+              colors =
+                OutlinedTextFieldDefaults.colors(
+                  focusedBorderColor = MaterialTheme.colorScheme.primary,
+                  unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                ),
+            )
+
+            OutlinedTextField(
+              value = newRecoveryPin,
+              onValueChange = { newRecoveryPin = it },
+              modifier = Modifier.fillMaxWidth().testTag("migration_recovery_pin_input"),
+              label = { Text(stringResource(R.string.migration_recovery_pin_label)) },
+              singleLine = true,
+              textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFamily),
+              visualTransformation =
+                if (showPins) VisualTransformation.None else PasswordVisualTransformation(),
               keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
               colors =
                 OutlinedTextFieldDefaults.colors(
@@ -229,11 +279,20 @@ fun DeviceMigrationScreen(
               value = confirmRecoveryPin,
               onValueChange = { confirmRecoveryPin = it },
               modifier = Modifier.fillMaxWidth().testTag("migration_confirm_pin_input"),
-              label = { Text("Confirm New Recovery PIN") },
+              label = { Text(stringResource(R.string.migration_confirm_pin_label)) },
               singleLine = true,
               isError =
                 confirmRecoveryPin.isNotEmpty() &&
                   newRecoveryPin.trim() != confirmRecoveryPin.trim(),
+              supportingText =
+                if (
+                  confirmRecoveryPin.isNotEmpty() &&
+                  newRecoveryPin.trim() != confirmRecoveryPin.trim()
+                ) {
+                  { Text(stringResource(R.string.recovery_mismatch_error)) }
+                } else {
+                  null
+                },
               textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFamily),
               visualTransformation =
                 if (showPins) VisualTransformation.None else PasswordVisualTransformation(),
@@ -244,49 +303,6 @@ fun DeviceMigrationScreen(
                   unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
                 ),
             )
-
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text(
-                  text = "Require Master PIN on Unlock",
-                  style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                  text = "Adds a second factor alongside this device's IMEI.",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-              Switch(
-                checked = enableSecondaryPin,
-                onCheckedChange = { enableSecondaryPin = it },
-              )
-            }
-
-            if (enableSecondaryPin) {
-              OutlinedTextField(
-                value = newSecondaryPin,
-                onValueChange = { newSecondaryPin = it },
-                modifier = Modifier.fillMaxWidth().testTag("migration_secondary_pin_input"),
-                label = { Text("New Local Master PIN") },
-                singleLine = true,
-                leadingIcon = { Icon(imageVector = Icons.Filled.Key, contentDescription = null) },
-                textStyle =
-                  MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFamily),
-                visualTransformation =
-                  if (showPins) VisualTransformation.None else PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                colors =
-                  OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                  ),
-              )
-            }
           }
         }
 
@@ -302,7 +318,7 @@ fun DeviceMigrationScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             Text(
-              text = "Session Protection",
+              text = stringResource(R.string.migration_session_title),
               style = MaterialTheme.typography.titleMedium,
             )
             FlowRow(
@@ -313,7 +329,7 @@ fun DeviceMigrationScreen(
                 FilterChip(
                   selected = autoLock == duration,
                   onClick = { autoLock = duration },
-                  label = { Text(duration.label) },
+                  label = { Text(localizedAutoLockLabel(duration)) },
                   colors =
                     FilterChipDefaults.filterChipColors(
                       selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -328,10 +344,17 @@ fun DeviceMigrationScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              Text(
-                text = "Lock Immediately on Background",
-                style = MaterialTheme.typography.bodyMedium,
-              )
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = stringResource(R.string.lock_on_background_title),
+                  style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                  text = stringResource(R.string.migration_bg_desc, localizedAutoLockLabel(autoLock)),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
               Switch(
                 checked = lockOnBackground,
                 onCheckedChange = { lockOnBackground = it },
@@ -360,7 +383,7 @@ fun DeviceMigrationScreen(
             onCompleteMigration(
               newImei,
               newRecoveryPin,
-              if (enableSecondaryPin) newSecondaryPin else null,
+              newOwnerPin.trim(),
               autoLock,
               lockOnBackground,
             )
@@ -385,7 +408,10 @@ fun DeviceMigrationScreen(
               color = MaterialTheme.colorScheme.onPrimary,
             )
             Spacer(modifier = Modifier.width(10.dp))
-            Text("Rotating AES-256 Keys…", style = MaterialTheme.typography.titleMedium)
+            Text(
+              text = stringResource(R.string.migration_rotating_keys),
+              style = MaterialTheme.typography.titleMedium,
+            )
           } else {
             Icon(
               imageVector = Icons.Filled.SecurityUpdateGood,
@@ -394,7 +420,7 @@ fun DeviceMigrationScreen(
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
-              text = "Re-Key Vault & Open Accounts",
+              text = stringResource(R.string.migration_submit_action),
               style = MaterialTheme.typography.titleMedium,
             )
           }
@@ -406,7 +432,7 @@ fun DeviceMigrationScreen(
           modifier = Modifier.fillMaxWidth().height(48.dp),
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
-          Text("Cancel & Lock Vault")
+          Text(stringResource(R.string.migration_cancel_action))
         }
       }
     }

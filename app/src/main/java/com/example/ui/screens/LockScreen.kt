@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PhonelinkSetup
@@ -45,7 +46,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -70,22 +70,28 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.crypto.ImeiValidator
 import com.example.model.AppThemeMode
+import com.example.model.DeviceBindingType
 import com.example.model.VaultSessionState
 import com.example.ui.components.CipherStatusBadge
+import com.example.ui.components.HardwareKeyStatusCard
 import com.example.ui.components.ImeiInputCard
+import com.example.ui.components.LanguageModeChip
 import com.example.ui.components.ObsidianBackdrop
 import com.example.ui.components.ThemeModeChip
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.ObsidianCanvas
 import com.example.ui.theme.TextPrimaryDark
+import com.example.util.AppLanguage
 
 @Composable
 fun LockScreen(
   state: VaultSessionState.Locked,
   themeMode: AppThemeMode,
+  appLanguage: AppLanguage,
   onCycleThemeMode: () -> Unit,
-  onCreateVault: (imei: String, secondaryPin: String?, recoveryPin: String) -> Unit,
-  onUnlockWithImei: (imei: String, secondaryPin: String?) -> Unit,
+  onCycleLanguage: () -> Unit,
+  onCreateVault: (imei: String, ownerPin: String, recoveryPin: String) -> Unit,
+  onUnlockVault: (imei: String, ownerPin: String?) -> Unit,
   onRecoverWithPin: (recoveryPin: String) -> Unit,
   onAutoReadImei: () -> Unit,
   onDialCheckClick: () -> Unit,
@@ -93,17 +99,29 @@ fun LockScreen(
   onChangeSdFolder: () -> Unit,
 ) {
   var imeiInput by rememberSaveable { mutableStateOf(state.detectedImei.orEmpty()) }
-  val requiresSecondaryPin = state.folderInfo.existingEnvelope?.hasSecondaryPin == true
+  val effectiveBindingType =
+    if (state.isCreatingNew) {
+      state.preferredBindingType
+    } else {
+      state.folderInfo.existingEnvelope?.deviceBindingType ?: DeviceBindingType.IMEI
+    }
+  val usesKeystore = effectiveBindingType == DeviceBindingType.ANDROID_KEYSTORE
+  val keystoreReadyForUnlock = !usesKeystore || state.isCreatingNew || state.hasLocalKeystoreToken
+  val requiresOwnerPin =
+    state.isCreatingNew ||
+      usesKeystore ||
+      state.folderInfo.existingEnvelope?.hasSecondaryPin == true
   val supportsRecoverySlot = state.folderInfo.existingEnvelope?.recoverySlot != null
 
-  var useRecoveryMode by rememberSaveable(state.isCreatingNew) { mutableStateOf(false) }
-  var enableSecondaryPin by rememberSaveable(state.isCreatingNew) {
-    mutableStateOf(requiresSecondaryPin)
+  val defaultRecoveryMode =
+    !state.isCreatingNew && usesKeystore && !state.hasLocalKeystoreToken && supportsRecoverySlot
+  var useRecoveryMode by rememberSaveable(state.isCreatingNew, defaultRecoveryMode) {
+    mutableStateOf(defaultRecoveryMode)
   }
-  var secondaryPin by rememberSaveable { mutableStateOf("") }
+  var ownerPin by rememberSaveable { mutableStateOf("") }
   var recoveryPin by rememberSaveable { mutableStateOf("") }
   var confirmRecoveryPin by rememberSaveable { mutableStateOf("") }
-  var showSecondaryPin by remember { mutableStateOf(false) }
+  var showOwnerPin by remember { mutableStateOf(false) }
   var showRecoveryPin by remember { mutableStateOf(false) }
 
   LaunchedEffect(state.detectedImei) {
@@ -113,17 +131,30 @@ fun LockScreen(
     }
   }
 
-  val imeiReady = ImeiValidator.isValidImei(imeiInput)
-  val secondaryPinReady = !enableSecondaryPin || secondaryPin.trim().isNotEmpty()
+  val isLockedOut = state.lockoutSecondsRemaining > 0
+  val deviceFactorReady =
+    if (usesKeystore) {
+      keystoreReadyForUnlock
+    } else {
+      ImeiValidator.isValidImei(imeiInput)
+    }
+  val ownerPinValid =
+    when {
+      state.isCreatingNew -> ownerPin.trim().length >= 4
+      requiresOwnerPin -> ownerPin.trim().isNotEmpty()
+      else -> true
+    }
   val recoveryPinValid = recoveryPin.trim().length >= 6
-  val recoveryConfirmed = !state.isCreatingNew || recoveryPin.trim() == confirmRecoveryPin.trim()
+  val recoveryConfirmed =
+    !state.isCreatingNew || recoveryPin.trim() == confirmRecoveryPin.trim()
 
   val canSubmit =
     when {
-      state.isBusy -> false
-      state.isCreatingNew -> imeiReady && secondaryPinReady && recoveryPinValid && recoveryConfirmed
+      state.isBusy || isLockedOut -> false
+      state.isCreatingNew ->
+        deviceFactorReady && ownerPinValid && recoveryPinValid && recoveryConfirmed
       useRecoveryMode -> recoveryPinValid
-      else -> imeiReady && secondaryPinReady
+      else -> deviceFactorReady && ownerPinValid
     }
 
   ObsidianBackdrop {
@@ -151,7 +182,13 @@ fun LockScreen(
             text = stringResource(R.string.app_name),
             style = MaterialTheme.typography.titleLarge,
           )
-          ThemeModeChip(themeMode = themeMode, onClick = onCycleThemeMode)
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            LanguageModeChip(language = appLanguage, onClick = onCycleLanguage)
+            ThemeModeChip(themeMode = themeMode, onClick = onCycleThemeMode)
+          }
         }
 
         // Compact Vault Header
@@ -164,7 +201,7 @@ fun LockScreen(
         ) {
           Image(
             painter = painterResource(id = R.drawable.krypton_vault_hero_1796351475883),
-            contentDescription = "Krypton Vault lock status banner",
+            contentDescription = stringResource(R.string.lock_banner_cd),
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
           )
@@ -189,18 +226,25 @@ fun LockScreen(
             CipherStatusBadge(
               text =
                 if (state.isCreatingNew) {
-                  "NEW SD VAULT • AES-256-GCM"
+                  stringResource(
+                    if (usesKeystore) R.string.badge_new_sd_keystore else R.string.badge_new_sd_imei
+                  )
                 } else {
-                  "ENCRYPTED VAULT • ${state.folderInfo.existingEnvelope?.accountCountHint ?: 0} ACCOUNTS"
+                  stringResource(
+                    R.string.badge_existing_vault_accounts,
+                    state.folderInfo.existingEnvelope?.accountCountHint ?: 0,
+                  )
                 }
             )
             Text(
               text =
-                when {
-                  state.isCreatingNew -> "Initialize Encrypted Vault"
-                  useRecoveryMode -> "New Device PIN Recovery"
-                  else -> "Unlock SD Card Vault"
-                },
+                stringResource(
+                  when {
+                    state.isCreatingNew -> R.string.lock_title_create
+                    useRecoveryMode -> R.string.lock_title_recovery
+                    else -> R.string.lock_title_unlock
+                  }
+                ),
               style = MaterialTheme.typography.headlineMedium,
               color = TextPrimaryDark,
             )
@@ -245,7 +289,11 @@ fun LockScreen(
                     if (state.isCreatingNew) {
                       stringResource(R.string.new_vault_badge)
                     } else {
-                      "${stringResource(R.string.vault_detected_badge)} (${state.folderInfo.fileSizeBytes} B)"
+                      stringResource(
+                        R.string.vault_detected_with_size,
+                        stringResource(R.string.vault_detected_badge),
+                        state.folderInfo.fileSizeBytes,
+                      )
                     },
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.primary,
@@ -262,12 +310,52 @@ fun LockScreen(
                 modifier = Modifier.size(16.dp),
               )
               Spacer(modifier = Modifier.width(4.dp))
-              Text("Change")
+              Text(stringResource(R.string.change_sd_folder))
             }
           }
         }
 
-        // Mode Switcher for Existing Vaults: Bound Device IMEI vs New Device Recovery PIN
+        // Persistent Brute-Force Lockout Warning Banner
+        if (isLockedOut) {
+          Surface(
+            color = MaterialTheme.colorScheme.errorContainer,
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+            modifier = Modifier.fillMaxWidth().testTag("lockout_warning_banner"),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(14.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.HourglassTop,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(22.dp),
+              )
+              Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                  text = stringResource(R.string.lockout_title),
+                  style = MaterialTheme.typography.titleSmall,
+                  color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+                Text(
+                  text =
+                    stringResource(
+                      R.string.lockout_desc,
+                      state.failedAttempts,
+                      state.lockoutSecondsRemaining,
+                    ),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+              }
+            }
+          }
+        }
+
+        // Mode Switcher for Existing Vaults: Hardware/IMEI vs New Device Recovery PIN
         if (!state.isCreatingNew && supportsRecoverySlot) {
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -277,10 +365,16 @@ fun LockScreen(
               selected = !useRecoveryMode,
               onClick = { useRecoveryMode = false },
               modifier = Modifier.weight(1f).testTag("mode_imei_unlock_chip"),
-              label = { Text("Device IMEI") },
+              label = {
+                Text(
+                  stringResource(
+                    if (usesKeystore) R.string.mode_hardware_key else R.string.mode_device_imei
+                  )
+                )
+              },
               leadingIcon = {
                 Icon(
-                  imageVector = Icons.Filled.SimCard,
+                  imageVector = if (usesKeystore) Icons.Filled.Shield else Icons.Filled.SimCard,
                   contentDescription = null,
                   modifier = Modifier.size(16.dp),
                 )
@@ -297,7 +391,7 @@ fun LockScreen(
               selected = useRecoveryMode,
               onClick = { useRecoveryMode = true },
               modifier = Modifier.weight(1f).testTag("mode_pin_recovery_chip"),
-              label = { Text("New Device PIN") },
+              label = { Text(stringResource(R.string.mode_new_device_pin)) },
               leadingIcon = {
                 Icon(
                   imageVector = Icons.Filled.PhonelinkSetup,
@@ -339,13 +433,19 @@ fun LockScreen(
                   modifier = Modifier.size(20.dp),
                 )
                 Text(
-                  text = "Recover SD Vault on New Device",
+                  text = stringResource(R.string.recovery_card_title),
                   style = MaterialTheme.typography.titleMedium,
                 )
               }
               Text(
                 text =
-                  "Moved your SD card to a new device or reinstalled the app? Enter your Recovery PIN to decrypt all accounts and bind this device's new IMEI and security settings.",
+                  stringResource(
+                    if (usesKeystore && !state.hasLocalKeystoreToken) {
+                      R.string.recovery_card_desc_keystore_missing
+                    } else {
+                      R.string.recovery_card_desc_default
+                    }
+                  ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -353,7 +453,7 @@ fun LockScreen(
                 value = recoveryPin,
                 onValueChange = { recoveryPin = it },
                 modifier = Modifier.fillMaxWidth().testTag("recovery_pin_unlock_input"),
-                label = { Text("Recovery PIN (6+ characters)") },
+                label = { Text(stringResource(R.string.recovery_pin_unlock_label)) },
                 singleLine = true,
                 textStyle =
                   MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
@@ -363,7 +463,10 @@ fun LockScreen(
                     Icon(
                       imageVector =
                         if (showRecoveryPin) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                      contentDescription = if (showRecoveryPin) "Hide PIN" else "Show PIN",
+                      contentDescription =
+                        stringResource(
+                          if (showRecoveryPin) R.string.hide_pin_cd else R.string.show_pin_cd
+                        ),
                     )
                   }
                 },
@@ -379,28 +482,134 @@ fun LockScreen(
             }
           }
         } else {
-          // Device IMEI Authentication Card
-          ImeiInputCard(
-            imeiValue = imeiInput,
-            onImeiChange = { imeiInput = it },
-            imeiMode = state.imeiMode,
-            onAutoReadClick = onAutoReadImei,
-            onDialCheckClick = onDialCheckClick,
-            onOpenAboutPhoneClick = onOpenAboutPhoneClick,
-            onSubmitIme = {
-              if (canSubmit) {
-                if (state.isCreatingNew) {
-                  onCreateVault(
-                    imeiInput,
-                    if (enableSecondaryPin) secondaryPin else null,
-                    recoveryPin,
-                  )
-                } else {
-                  onUnlockWithImei(imeiInput, if (enableSecondaryPin) secondaryPin else null)
+          // Device Binding Card: Android Keystore (Android 10+) OR Device IMEI (Android < 10 / legacy)
+          if (usesKeystore) {
+            HardwareKeyStatusCard(
+              isReady = keystoreReadyForUnlock,
+              isCreatingNew = state.isCreatingNew,
+            )
+          } else {
+            ImeiInputCard(
+              imeiValue = imeiInput,
+              onImeiChange = { imeiInput = it },
+              imeiMode = state.imeiMode,
+              onAutoReadClick = onAutoReadImei,
+              onDialCheckClick = onDialCheckClick,
+              onOpenAboutPhoneClick = onOpenAboutPhoneClick,
+              onSubmitIme = {
+                if (canSubmit) {
+                  if (state.isCreatingNew) {
+                    onCreateVault(imeiInput, ownerPin.trim(), recoveryPin)
+                  } else {
+                    onUnlockVault(
+                      imeiInput,
+                      if (requiresOwnerPin) ownerPin.trim() else null,
+                    )
+                  }
                 }
+              },
+            )
+          }
+
+          // Mandatory Owner Master PIN Card
+          if (requiresOwnerPin && keystoreReadyForUnlock) {
+            Card(
+              modifier = Modifier.fillMaxWidth(),
+              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+              shape = MaterialTheme.shapes.medium,
+            ) {
+              Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.Key,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Text(
+                    text = stringResource(R.string.owner_pin_title),
+                    style = MaterialTheme.typography.titleMedium,
+                  )
+                }
+                Text(
+                  text =
+                    stringResource(
+                      when {
+                        state.isCreatingNew && usesKeystore -> R.string.owner_pin_create_keystore_desc
+                        state.isCreatingNew -> R.string.owner_pin_create_imei_desc
+                        usesKeystore -> R.string.owner_pin_unlock_keystore_desc
+                        else -> R.string.owner_pin_unlock_imei_desc
+                      }
+                    ),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                  value = ownerPin,
+                  onValueChange = { ownerPin = it },
+                  modifier = Modifier.fillMaxWidth().testTag("secondary_pin_input"),
+                  label = {
+                    Text(
+                      stringResource(
+                        if (state.isCreatingNew) {
+                          R.string.owner_pin_create_label
+                        } else {
+                          R.string.owner_pin_unlock_label
+                        }
+                      )
+                    )
+                  },
+                  placeholder = { Text(stringResource(R.string.owner_pin_placeholder)) },
+                  singleLine = true,
+                  isError = state.isCreatingNew && ownerPin.isNotEmpty() && ownerPin.trim().length < 4,
+                  supportingText =
+                    if (state.isCreatingNew && ownerPin.isNotEmpty() && ownerPin.trim().length < 4) {
+                      { Text(stringResource(R.string.pin_min_4_error)) }
+                    } else {
+                      null
+                    },
+                  textStyle =
+                    MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFamily),
+                  leadingIcon = { Icon(imageVector = Icons.Filled.Key, contentDescription = null) },
+                  trailingIcon = {
+                    IconButton(onClick = { showOwnerPin = !showOwnerPin }) {
+                      Icon(
+                        imageVector =
+                          if (showOwnerPin) {
+                            Icons.Filled.VisibilityOff
+                          } else {
+                            Icons.Filled.Visibility
+                          },
+                        contentDescription =
+                          stringResource(
+                            if (showOwnerPin) R.string.hide_pin_cd else R.string.show_pin_cd
+                          ),
+                      )
+                    }
+                  },
+                  visualTransformation =
+                    if (showOwnerPin) {
+                      VisualTransformation.None
+                    } else {
+                      PasswordVisualTransformation()
+                    },
+                  keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                  colors =
+                    OutlinedTextFieldDefaults.colors(
+                      focusedBorderColor = MaterialTheme.colorScheme.primary,
+                      unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                )
               }
-            },
-          )
+            }
+          }
 
           // Required Recovery PIN when creating a new vault
           if (state.isCreatingNew) {
@@ -425,13 +634,12 @@ fun LockScreen(
                     modifier = Modifier.size(18.dp),
                   )
                   Text(
-                    text = "New-Device Recovery PIN (Required)",
+                    text = stringResource(R.string.recovery_create_title),
                     style = MaterialTheme.typography.titleMedium,
                   )
                 }
                 Text(
-                  text =
-                    "Used to recover all accounts and re-bind security if you move this SD card to a new phone and reinstall the app.",
+                  text = stringResource(R.string.recovery_create_desc),
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -439,7 +647,7 @@ fun LockScreen(
                   value = recoveryPin,
                   onValueChange = { recoveryPin = it },
                   modifier = Modifier.fillMaxWidth().testTag("create_recovery_pin_input"),
-                  label = { Text("Recovery PIN (min 6 characters)") },
+                  label = { Text(stringResource(R.string.recovery_create_label)) },
                   singleLine = true,
                   textStyle =
                     MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFamily),
@@ -454,7 +662,10 @@ fun LockScreen(
                           } else {
                             Icons.Filled.Visibility
                           },
-                        contentDescription = if (showRecoveryPin) "Hide PIN" else "Show PIN",
+                        contentDescription =
+                          stringResource(
+                            if (showRecoveryPin) R.string.hide_pin_cd else R.string.show_pin_cd
+                          ),
                       )
                     }
                   },
@@ -469,12 +680,12 @@ fun LockScreen(
                   value = confirmRecoveryPin,
                   onValueChange = { confirmRecoveryPin = it },
                   modifier = Modifier.fillMaxWidth().testTag("confirm_recovery_pin_input"),
-                  label = { Text("Confirm Recovery PIN") },
+                  label = { Text(stringResource(R.string.recovery_confirm_label)) },
                   singleLine = true,
                   isError = confirmRecoveryPin.isNotEmpty() && !recoveryConfirmed,
                   supportingText =
                     if (confirmRecoveryPin.isNotEmpty() && !recoveryConfirmed) {
-                      { Text("Recovery PINs do not match") }
+                      { Text(stringResource(R.string.recovery_mismatch_error)) }
                     } else {
                       null
                     },
@@ -482,93 +693,6 @@ fun LockScreen(
                     MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFamily),
                   visualTransformation =
                     if (showRecoveryPin) VisualTransformation.None else PasswordVisualTransformation(),
-                  keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                  colors =
-                    OutlinedTextFieldDefaults.colors(
-                      focusedBorderColor = MaterialTheme.colorScheme.primary,
-                      unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                    ),
-                )
-              }
-            }
-          }
-
-          // Optional / Required Local Dual-Factor PIN
-          Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            shape = MaterialTheme.shapes.medium,
-          ) {
-            Column(
-              modifier = Modifier.padding(16.dp),
-              verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(
-                    text =
-                      if (requiresSecondaryPin) {
-                        "Master PIN Required"
-                      } else {
-                        stringResource(R.string.secondary_pin_toggle)
-                      },
-                    style = MaterialTheme.typography.titleMedium,
-                  )
-                  Text(
-                    text =
-                      if (requiresSecondaryPin) {
-                        "This SD vault is protected by both IMEI and Master PIN."
-                      } else {
-                        "Optional defense-in-depth alongside IMEI on this device."
-                      },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-                if (!requiresSecondaryPin) {
-                  Switch(
-                    checked = enableSecondaryPin,
-                    onCheckedChange = { enableSecondaryPin = it },
-                    modifier = Modifier.testTag("secondary_pin_switch"),
-                  )
-                }
-              }
-
-              if (enableSecondaryPin) {
-                OutlinedTextField(
-                  value = secondaryPin,
-                  onValueChange = { secondaryPin = it },
-                  modifier = Modifier.fillMaxWidth().testTag("secondary_pin_input"),
-                  label = { Text("Master PIN / Passphrase") },
-                  placeholder = { Text("Enter secret PIN") },
-                  singleLine = true,
-                  textStyle =
-                    MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFamily),
-                  leadingIcon = { Icon(imageVector = Icons.Filled.Key, contentDescription = null) },
-                  trailingIcon = {
-                    IconButton(onClick = { showSecondaryPin = !showSecondaryPin }) {
-                      Icon(
-                        imageVector =
-                          if (showSecondaryPin) {
-                            Icons.Filled.VisibilityOff
-                          } else {
-                            Icons.Filled.Visibility
-                          },
-                        contentDescription = if (showSecondaryPin) "Hide PIN" else "Show PIN",
-                      )
-                    }
-                  },
-                  visualTransformation =
-                    if (showSecondaryPin) {
-                      VisualTransformation.None
-                    } else {
-                      PasswordVisualTransformation()
-                    },
                   keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                   colors =
                     OutlinedTextFieldDefaults.colors(
@@ -600,13 +724,13 @@ fun LockScreen(
           onClick = {
             when {
               state.isCreatingNew ->
-                onCreateVault(
-                  imeiInput,
-                  if (enableSecondaryPin) secondaryPin else null,
-                  recoveryPin,
-                )
+                onCreateVault(imeiInput, ownerPin.trim(), recoveryPin)
               useRecoveryMode -> onRecoverWithPin(recoveryPin)
-              else -> onUnlockWithImei(imeiInput, if (enableSecondaryPin) secondaryPin else null)
+              else ->
+                onUnlockVault(
+                  imeiInput,
+                  if (requiresOwnerPin) ownerPin.trim() else null,
+                )
             }
           },
           enabled = canSubmit,
@@ -629,14 +753,17 @@ fun LockScreen(
               color = MaterialTheme.colorScheme.onPrimary,
             )
             Spacer(modifier = Modifier.width(10.dp))
-            Text("Deriving AES-256 Key…", style = MaterialTheme.typography.titleMedium)
+            Text(
+              text = stringResource(R.string.deriving_key_progress),
+              style = MaterialTheme.typography.titleMedium,
+            )
           } else {
             Icon(
               imageVector =
-                if (useRecoveryMode && !state.isCreatingNew) {
-                  Icons.Filled.Restore
-                } else {
-                  Icons.Filled.LockOpen
+                when {
+                  isLockedOut -> Icons.Filled.HourglassTop
+                  useRecoveryMode && !state.isCreatingNew -> Icons.Filled.Restore
+                  else -> Icons.Filled.LockOpen
                 },
               contentDescription = null,
               modifier = Modifier.size(20.dp),
@@ -645,8 +772,10 @@ fun LockScreen(
             Text(
               text =
                 when {
+                  isLockedOut ->
+                    stringResource(R.string.locked_countdown_button, state.lockoutSecondsRemaining)
                   state.isCreatingNew -> stringResource(R.string.create_new_vault)
-                  useRecoveryMode -> "Recover Accounts & Update Security"
+                  useRecoveryMode -> stringResource(R.string.recover_accounts_action)
                   else -> stringResource(R.string.unlock_vault_action)
                 },
               style = MaterialTheme.typography.titleMedium,

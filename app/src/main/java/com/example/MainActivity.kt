@@ -3,11 +3,13 @@ package com.example
 import android.Manifest
 import android.app.Activity
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -17,6 +19,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -79,7 +82,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.AccountEntry
 import com.example.model.AppThemeMode
-import com.example.model.AutoLockDuration
+import com.example.model.DeviceBindingType
 import com.example.model.SecuritySettings
 import com.example.model.VaultSessionState
 import com.example.model.VaultTab
@@ -94,14 +97,23 @@ import com.example.ui.screens.SetupScreen
 import com.example.ui.screens.VaultDashboardScreen
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.KryptonVaultTheme
+import com.example.util.AppLanguage
+import com.example.util.AppLocaleHelper
 import com.example.viewmodel.GeneratorUiState
 import com.example.viewmodel.VaultViewModel
 import com.example.viewmodel.VaultViewModelFactory
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+  override fun attachBaseContext(newBase: Context) {
+    super.attachBaseContext(AppLocaleHelper.wrapContext(newBase))
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    window.decorView.filterTouchesWhenObscured = true
     enableEdgeToEdge()
     setContent {
       val context = LocalContext.current
@@ -111,6 +123,21 @@ class MainActivity : ComponentActivity() {
       val sessionState by vaultViewModel.sessionState.collectAsStateWithLifecycle()
       val securitySettings by vaultViewModel.securitySettings.collectAsStateWithLifecycle()
       val generatorState by vaultViewModel.generatorState.collectAsStateWithLifecycle()
+      val lockEventCounter by vaultViewModel.lockEventCounter.collectAsStateWithLifecycle()
+      val currentLanguage = remember { AppLocaleHelper.getSelectedLanguage(this@MainActivity) }
+      var isActivityPaused by remember { mutableStateOf(false) }
+
+      val onSelectLanguage: (AppLanguage) -> Unit = { language ->
+        if (language != currentLanguage) {
+          AppLocaleHelper.setSelectedLanguage(this@MainActivity, language)
+          recreate()
+        }
+      }
+      val onCycleLanguage: () -> Unit = {
+        val entries = AppLanguage.entries
+        val next = entries[(currentLanguage.ordinal + 1) % entries.size]
+        onSelectLanguage(next)
+      }
 
       val systemDark = isSystemInDarkTheme()
       val isDarkEffective =
@@ -127,7 +154,6 @@ class MainActivity : ComponentActivity() {
         insetsController.isAppearanceLightNavigationBars = !isDarkEffective
       }
 
-      // Enforce FLAG_SECURE only when explicitly enabled (off by default for emulator/mirroring compatibility)
       LaunchedEffect(securitySettings.screenshotShieldEnabled) {
         if (securitySettings.screenshotShieldEnabled) {
           window.setFlags(
@@ -139,12 +165,14 @@ class MainActivity : ComponentActivity() {
         }
       }
 
-      // Background auto-lock observer
       val lifecycleOwner = LocalLifecycleOwner.current
       DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-          if (event == Lifecycle.Event.ON_STOP) {
-            vaultViewModel.onAppBackgrounded()
+          when (event) {
+            Lifecycle.Event.ON_PAUSE -> isActivityPaused = true
+            Lifecycle.Event.ON_RESUME -> isActivityPaused = false
+            Lifecycle.Event.ON_STOP -> vaultViewModel.onAppBackgrounded()
+            else -> Unit
           }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -155,6 +183,11 @@ class MainActivity : ComponentActivity() {
         KryptonVaultApp(
           sessionState = sessionState,
           securitySettings = securitySettings,
+          appLanguage = currentLanguage,
+          isActivityPaused = isActivityPaused,
+          lockEventCounter = lockEventCounter,
+          onSelectLanguage = onSelectLanguage,
+          onCycleLanguage = onCycleLanguage,
           generatorState = generatorState,
           viewModel = vaultViewModel,
         )
@@ -167,12 +200,34 @@ class MainActivity : ComponentActivity() {
 private fun KryptonVaultApp(
   sessionState: VaultSessionState,
   securitySettings: SecuritySettings,
+  appLanguage: AppLanguage,
+  isActivityPaused: Boolean,
+  lockEventCounter: Long,
+  onSelectLanguage: (AppLanguage) -> Unit,
+  onCycleLanguage: () -> Unit,
   generatorState: GeneratorUiState,
   viewModel: VaultViewModel,
 ) {
   val context = LocalContext.current
   val snackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
+  var lastCopiedSecret by remember { mutableStateOf<String?>(null) }
+  var clipboardClearJob by remember { mutableStateOf<Job?>(null) }
+
+  LaunchedEffect(lockEventCounter) {
+    if (lockEventCounter > 0L) {
+      clipboardClearJob?.cancel()
+      clipboardClearJob = null
+      clearClipboardIfMatching(context, lastCopiedSecret)
+      lastCopiedSecret = null
+    }
+  }
+
+  val permDeniedMsg = stringResource(R.string.msg_perm_denied_imei)
+  val dialerHintMsg = stringResource(R.string.msg_dialer_hint)
+  val dialerFallbackMsg = stringResource(R.string.msg_dialer_fallback)
+  val aboutPhoneFallbackMsg = stringResource(R.string.msg_about_phone_fallback)
+  val generatedCopyLabel = stringResource(R.string.copy_label_generated)
 
   val folderPickerLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -196,7 +251,7 @@ private fun KryptonVaultApp(
         viewModel.refreshImeiProbe()
       } else {
         scope.launch {
-          snackbarHostState.showSnackbar("Permission denied. Enter your 15-digit IMEI from *#06#.")
+          snackbarHostState.showSnackbar(permDeniedMsg)
         }
       }
     }
@@ -206,12 +261,12 @@ private fun KryptonVaultApp(
     runCatching { context.startActivity(intent) }
       .onSuccess {
         scope.launch {
-          snackbarHostState.showSnackbar("Dial *#06# on the keypad to view your device IMEI")
+          snackbarHostState.showSnackbar(dialerHintMsg)
         }
       }
       .onFailure {
         scope.launch {
-          snackbarHostState.showSnackbar("Open your Phone app and dial *#06# to view IMEI.")
+          snackbarHostState.showSnackbar(dialerFallbackMsg)
         }
       }
   }
@@ -220,7 +275,7 @@ private fun KryptonVaultApp(
     val intent = Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)
     runCatching { context.startActivity(intent) }.onFailure {
       scope.launch {
-        snackbarHostState.showSnackbar("Open Settings → About phone to check your IMEI.")
+        snackbarHostState.showSnackbar(aboutPhoneFallbackMsg)
       }
     }
   }
@@ -241,7 +296,7 @@ private fun KryptonVaultApp(
               ) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 Text(
-                  text = "Inspecting SD card vault…",
+                  text = stringResource(R.string.inspecting_vault_loading),
                   style = MaterialTheme.typography.bodyMedium,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -254,7 +309,9 @@ private fun KryptonVaultApp(
           SetupScreen(
             errorMessage = currentState.errorMessage,
             themeMode = securitySettings.themeMode,
+            appLanguage = appLanguage,
             onCycleThemeMode = viewModel::cycleThemeMode,
+            onCycleLanguage = onCycleLanguage,
             onSelectSdFolder = { folderPickerLauncher.launch(null) },
           )
         }
@@ -263,11 +320,13 @@ private fun KryptonVaultApp(
           LockScreen(
             state = currentState,
             themeMode = securitySettings.themeMode,
+            appLanguage = appLanguage,
             onCycleThemeMode = viewModel::cycleThemeMode,
-            onCreateVault = { imei, pin, recPin ->
-              viewModel.createNewVault(imei, pin, recPin)
+            onCycleLanguage = onCycleLanguage,
+            onCreateVault = { imei, ownerPin, recPin ->
+              viewModel.createNewVault(imei, ownerPin, recPin)
             },
-            onUnlockWithImei = { imei, pin -> viewModel.unlockWithImei(imei, pin) },
+            onUnlockVault = { imei, ownerPin -> viewModel.unlockVault(imei, ownerPin) },
             onRecoverWithPin = { recPin -> viewModel.recoverWithPinForNewDevice(recPin) },
             onAutoReadImei = {
               phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
@@ -287,11 +346,11 @@ private fun KryptonVaultApp(
             },
             onDialCheckClick = openDialerForImei,
             onOpenAboutPhoneClick = openAboutPhoneForImei,
-            onCompleteMigration = { newImei, newRecPin, newSecPin, autoLock, lockBg ->
+            onCompleteMigration = { newImei, newRecPin, newOwnerPin, autoLock, lockBg ->
               viewModel.completeDeviceMigration(
                 newImeiInput = newImei,
                 newRecoveryPinInput = newRecPin,
-                newSecondaryPinInput = newSecPin,
+                newOwnerPinInput = newOwnerPin,
                 autoLockDuration = autoLock,
                 lockOnBackground = lockBg,
               )
@@ -304,17 +363,29 @@ private fun KryptonVaultApp(
           UnlockedVaultScaffold(
             state = currentState,
             securitySettings = securitySettings,
+            appLanguage = appLanguage,
+            onSelectLanguage = onSelectLanguage,
             generatorState = generatorState,
+            generatedCopyLabel = generatedCopyLabel,
             snackbarHostState = snackbarHostState,
             viewModel = viewModel,
             onRelocateSdFolder = { folderPickerLauncher.launch(null) },
             onExportEncryptedCopy = { exportFileLauncher.launch(SafVaultStore.VAULT_FILE_NAME) },
             onCopyText = { label, value ->
-              val clipboard =
-                context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-              clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
+              copySensitiveText(context, label, value)
+              lastCopiedSecret = value
+              clipboardClearJob?.cancel()
+              clipboardClearJob =
+                scope.launch {
+                  delay(45_000L)
+                  clearClipboardIfMatching(context, value)
+                  if (lastCopiedSecret == value) {
+                    lastCopiedSecret = null
+                  }
+                }
               viewModel.recordUserInteraction()
-              scope.launch { snackbarHostState.showSnackbar("$label copied to clipboard") }
+              val copiedMsg = context.getString(R.string.copied_snackbar, label)
+              scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
             },
           )
         }
@@ -327,6 +398,74 @@ private fun KryptonVaultApp(
         modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp),
       )
     }
+
+    if (
+      isActivityPaused &&
+        (sessionState is VaultSessionState.Unlocked ||
+          sessionState is VaultSessionState.NeedsDeviceMigration)
+    ) {
+      PrivacyVeilOverlay()
+    }
+  }
+}
+
+@Composable
+private fun PrivacyVeilOverlay() {
+  Box(
+    modifier =
+      Modifier
+        .fillMaxSize()
+        .background(MaterialTheme.colorScheme.background),
+    contentAlignment = Alignment.Center,
+  ) {
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+      modifier = Modifier.padding(24.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Filled.Shield,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.size(48.dp),
+      )
+      Text(
+        text = stringResource(R.string.privacy_veil_title),
+        style = MaterialTheme.typography.headlineSmall,
+      )
+      Text(
+        text = stringResource(R.string.privacy_veil_subtitle),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+}
+
+private fun copySensitiveText(context: Context, label: String, value: String) {
+  val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+  val clip =
+    ClipData.newPlainText(label, value).apply {
+      description.extras =
+        PersistableBundle().apply {
+          putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+  clipboard.setPrimaryClip(clip)
+}
+
+private fun clearClipboardIfMatching(context: Context, expectedSecret: String?) {
+  if (expectedSecret == null) return
+  runCatching {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    val clip = clipboard.primaryClip ?: return
+    if (clip.itemCount > 0 && clip.getItemAt(0).text?.toString() == expectedSecret) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        clipboard.clearPrimaryClip()
+      } else {
+        clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+      }
+    }
   }
 }
 
@@ -334,7 +473,10 @@ private fun KryptonVaultApp(
 private fun UnlockedVaultScaffold(
   state: VaultSessionState.Unlocked,
   securitySettings: SecuritySettings,
+  appLanguage: AppLanguage,
+  onSelectLanguage: (AppLanguage) -> Unit,
   generatorState: GeneratorUiState,
+  generatedCopyLabel: String,
   snackbarHostState: SnackbarHostState,
   viewModel: VaultViewModel,
   onRelocateSdFolder: () -> Unit,
@@ -395,7 +537,6 @@ private fun UnlockedVaultScaffold(
           topBar = {
             VaultTopBar(
               state = state,
-              autoLockDuration = securitySettings.autoLockDuration,
               onLockClick = { viewModel.lockVault() },
             )
           },
@@ -472,7 +613,7 @@ private fun UnlockedVaultScaffold(
                   state = generatorState,
                   onUpdateOptions = viewModel::updateGeneratorOptions,
                   onRegenerate = viewModel::regeneratePassword,
-                  onCopyPassword = { pwd -> onCopyText("Generated password", pwd) },
+                  onCopyPassword = { pwd -> onCopyText(generatedCopyLabel, pwd) },
                   onUseInNewAccount = { pwd ->
                     editingEntry = null
                     prefilledPassword = pwd
@@ -485,10 +626,18 @@ private fun UnlockedVaultScaffold(
                 SecuritySettingsScreen(
                   vaultState = state,
                   settings = securitySettings,
+                  appLanguage = appLanguage,
+                  targetBindingType =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                      DeviceBindingType.ANDROID_KEYSTORE
+                    } else {
+                      DeviceBindingType.IMEI
+                    },
                   onSelectAutoLock = viewModel::updateAutoLockDuration,
                   onToggleLockOnBackground = viewModel::updateLockOnBackground,
                   onToggleScreenshotShield = viewModel::updateScreenshotShield,
                   onSelectThemeMode = viewModel::updateThemeMode,
+                  onSelectLanguage = onSelectLanguage,
                   onRelocateSdFolder = onRelocateSdFolder,
                   onExportEncryptedCopy = onExportEncryptedCopy,
                   onRotateCredentials = viewModel::rotateSecurityCredentials,
@@ -519,7 +668,6 @@ private fun UnlockedVaultScaffold(
 @Composable
 private fun VaultTopBar(
   state: VaultSessionState.Unlocked,
-  autoLockDuration: AutoLockDuration,
   onLockClick: () -> Unit,
 ) {
   Row(
@@ -547,29 +695,27 @@ private fun VaultTopBar(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      if (autoLockDuration != AutoLockDuration.NEVER) {
-        val mins = (state.autoLockSecondsRemaining / 60).coerceAtLeast(0)
-        val secs = (state.autoLockSecondsRemaining % 60).coerceAtLeast(0)
-        Surface(
-          shape = MaterialTheme.shapes.small,
-          color = MaterialTheme.colorScheme.surfaceContainer,
+      val mins = (state.autoLockSecondsRemaining / 60).coerceAtLeast(0)
+      val secs = (state.autoLockSecondsRemaining % 60).coerceAtLeast(0)
+      Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.Timer,
-              contentDescription = "Auto-lock timer",
-              tint = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(14.dp),
-            )
-            Text(
-              text = "%02d:%02d".format(mins, secs),
-              style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
-            )
-          }
+          Icon(
+            imageVector = Icons.Filled.Timer,
+            contentDescription = stringResource(R.string.auto_lock_timer_cd),
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(14.dp),
+          )
+          Text(
+            text = "%02d:%02d".format(mins, secs),
+            style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+          )
         }
       }
 

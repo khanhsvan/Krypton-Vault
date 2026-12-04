@@ -39,12 +39,18 @@ data class WrappedKeySlot(
   val kdfIterations: Int = 310_000,
 )
 
+enum class DeviceBindingType(val label: String) {
+  IMEI("Device IMEI (< Android 10)"),
+  ANDROID_KEYSTORE("Hardware Keystore (Android 10+)"),
+}
+
 @JsonClass(generateAdapter = true)
 data class EncryptedVaultEnvelope(
   val magic: String = "KRYPTON_VAULT_AES256",
   val version: Int = 2,
   val kdfAlgorithm: String = "PBKDF2WithHmacSHA256",
   val cipherAlgorithm: String = "AES/GCM/NoPadding",
+  val deviceBindingType: DeviceBindingType = DeviceBindingType.IMEI,
   val dataIvBase64: String,
   val imeiSlot: WrappedKeySlot,
   val recoverySlot: WrappedKeySlot? = null,
@@ -55,16 +61,18 @@ data class EncryptedVaultEnvelope(
 )
 
 enum class ImeiAcquisitionMode {
+  ANDROID_KEYSTORE_HARDWARE,
   AUTO_READ_AVAILABLE,
   AUTO_READ_NEEDS_PERMISSION,
-  MANUAL_VERIFICATION_ANDROID_10_PLUS,
+  MANUAL_VERIFICATION_FALLBACK,
 }
 
 enum class AutoLockDuration(val label: String, val seconds: Int) {
-  THIRTY_SECONDS("30 seconds", 30),
-  ONE_MINUTE("1 minute", 60),
-  FIVE_MINUTES("5 minutes", 300),
-  NEVER("Manual only", -1),
+  ONE_MINUTE("1 min", 60),
+  THREE_MINUTES("3 min", 180),
+  FIVE_MINUTES("5 min", 300),
+  TEN_MINUTES("10 min", 600),
+  FIFTEEN_MINUTES("15 min", 900),
 }
 
 enum class VaultTab {
@@ -88,7 +96,7 @@ enum class AppThemeMode(val label: String) {
 }
 
 data class SecuritySettings(
-  val autoLockDuration: AutoLockDuration = AutoLockDuration.ONE_MINUTE,
+  val autoLockDuration: AutoLockDuration = AutoLockDuration.FIVE_MINUTES,
   val lockOnBackground: Boolean = true,
   val screenshotShieldEnabled: Boolean = false,
   val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
@@ -103,16 +111,21 @@ sealed interface VaultSessionState {
 
   data class Locked(
     val folderInfo: VaultFolderInfo,
+    val preferredBindingType: DeviceBindingType,
+    val hasLocalKeystoreToken: Boolean,
     val imeiMode: ImeiAcquisitionMode,
     val detectedImei: String? = null,
     val isCreatingNew: Boolean,
     val isBusy: Boolean = false,
     val errorMessage: String? = null,
+    val failedAttempts: Int = 0,
+    val lockoutSecondsRemaining: Int = 0,
   ) : VaultSessionState
 
   data class NeedsDeviceMigration(
     val folderInfo: VaultFolderInfo,
     val recoveredAccounts: List<AccountEntry>,
+    val targetBindingType: DeviceBindingType,
     val imeiMode: ImeiAcquisitionMode,
     val detectedImei: String? = null,
     val isBusy: Boolean = false,

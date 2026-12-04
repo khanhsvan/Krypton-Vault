@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.crypto.PasswordOptions
 import com.example.crypto.PasswordStrength
+import com.example.ui.components.localizedStrengthLabel
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.viewmodel.GeneratorUiState
 import kotlin.math.roundToInt
@@ -119,12 +120,12 @@ fun PasswordGeneratorScreen(
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Text(
-              text = "Strength: ${state.strength.label}",
+              text = stringResource(R.string.strength_label, localizedStrengthLabel(state.strength)),
               style = MaterialTheme.typography.labelLarge,
               color = strengthColor,
             )
             Text(
-              text = "${state.entropyBits.roundToInt()} bits entropy",
+              text = stringResource(R.string.entropy_bits, state.entropyBits.roundToInt()),
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -194,9 +195,12 @@ fun PasswordGeneratorScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Text(text = "Password Length", style = MaterialTheme.typography.titleMedium)
             Text(
-              text = "${state.options.length} chars",
+              text = stringResource(R.string.password_length_title),
+              style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+              text = stringResource(R.string.password_length_chars, state.options.length),
               style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
               color = MaterialTheme.colorScheme.primary,
             )
@@ -218,14 +222,17 @@ fun PasswordGeneratorScreen(
               ),
           )
 
-          Text(text = "Character Sets", style = MaterialTheme.typography.titleMedium)
+          Text(
+            text = stringResource(R.string.character_sets_title),
+            style = MaterialTheme.typography.titleMedium,
+          )
 
           FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             CharsetChip(
-              label = "Uppercase (A-Z)",
+              label = stringResource(R.string.charset_upper),
               selected = state.options.includeUppercase,
               onClick = {
                 onUpdateOptions(
@@ -234,7 +241,7 @@ fun PasswordGeneratorScreen(
               },
             )
             CharsetChip(
-              label = "Lowercase (a-z)",
+              label = stringResource(R.string.charset_lower),
               selected = state.options.includeLowercase,
               onClick = {
                 onUpdateOptions(
@@ -243,21 +250,21 @@ fun PasswordGeneratorScreen(
               },
             )
             CharsetChip(
-              label = "Digits (0-9)",
+              label = stringResource(R.string.charset_digits),
               selected = state.options.includeDigits,
               onClick = {
                 onUpdateOptions(state.options.copy(includeDigits = !state.options.includeDigits))
               },
             )
             CharsetChip(
-              label = "Symbols (!@#)",
+              label = stringResource(R.string.charset_symbols),
               selected = state.options.includeSymbols,
               onClick = {
                 onUpdateOptions(state.options.copy(includeSymbols = !state.options.includeSymbols))
               },
             )
             CharsetChip(
-              label = "No Ambiguous (0O1l)",
+              label = stringResource(R.string.charset_no_ambiguous),
               selected = state.options.excludeAmbiguous,
               onClick = {
                 onUpdateOptions(

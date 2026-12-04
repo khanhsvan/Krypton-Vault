@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.crypto.AesVaultCryptoEngine
+import com.example.crypto.DeviceBindingCredential
 import com.example.crypto.ImeiValidator
 import com.example.crypto.PasswordGenerator
 import com.example.crypto.PasswordOptions
@@ -9,6 +10,7 @@ import com.example.crypto.VaultAuthenticationException
 import com.example.crypto.VaultCredentials
 import com.example.model.AccountCategory
 import com.example.model.AccountEntry
+import com.example.model.DeviceBindingType
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 import org.junit.Assert.assertArrayEquals
@@ -131,14 +133,14 @@ class VaultCryptoAndImeiTest {
     val recovered = engine.decryptWithRecoveryPin(envelope2, "recover-9942")
     assertEquals(updatedEntries, recovered)
 
-    // 5. Re-key vault for Device 2 (new DEK, new IMEI, new Recovery PIN)
+    // 5. Re-key vault for Device 2 (new DEK, new IMEI, new Owner PIN, new Recovery PIN)
     val (migratedEnvelope, _) =
       engine.createEncryptedVault(
         accounts = recovered,
         credentials =
           VaultCredentials(
             imei = deviceTwoImei,
-            secondaryPin = null,
+            secondaryPin = "9137",
             recoveryPin = "new-device-pin-77",
           ),
         iterations = 1000,
@@ -153,9 +155,73 @@ class VaultCryptoAndImeiTest {
     }
     assertTrue(oldImeiRejected)
 
-    // New Device 2 IMEI unlocks all recovered accounts
-    val session2 = engine.decryptWithImei(migratedEnvelope, deviceTwoImei)
+    // New Device 2 IMEI + Owner PIN unlocks all recovered accounts
+    val session2 = engine.decryptWithImei(migratedEnvelope, deviceTwoImei, secondaryPin = "9137")
     assertEquals(updatedEntries, session2.accounts)
+  }
+
+  @Test
+  fun ownerMasterPin_isMandatory_andBlocksImeiOnlyUnlock() {
+    val engine = AesVaultCryptoEngine()
+    val entries =
+      listOf(
+        AccountEntry(
+          id = "acc-owner",
+          title = "Vault Email",
+          category = AccountCategory.PERSONAL,
+          username = "owner@example.com",
+          password = "Owner#Secret!Password",
+        )
+      )
+
+    var shortPinRejected = false
+    try {
+      engine.createEncryptedVault(
+        accounts = entries,
+        credentials =
+          VaultCredentials(
+            imei = deviceOneImei,
+            secondaryPin = "123",
+            recoveryPin = "recover-9942",
+          ),
+        iterations = 1000,
+      )
+    } catch (_: IllegalArgumentException) {
+      shortPinRejected = true
+    }
+    assertTrue(shortPinRejected)
+
+    val (envelope, _) =
+      engine.createEncryptedVault(
+        accounts = entries,
+        credentials =
+          VaultCredentials(
+            imei = deviceOneImei,
+            secondaryPin = "owner-4421",
+            recoveryPin = "recover-9942",
+          ),
+        iterations = 1000,
+      )
+
+    // Knowing hardware IMEI alone without Owner PIN must fail
+    var imeiOnlyRejected = false
+    try {
+      engine.decryptWithImei(envelope, deviceOneImei, secondaryPin = null)
+    } catch (_: VaultAuthenticationException) {
+      imeiOnlyRejected = true
+    }
+    assertTrue(imeiOnlyRejected)
+
+    var wrongOwnerPinRejected = false
+    try {
+      engine.decryptWithImei(envelope, deviceOneImei, secondaryPin = "wrong-pin")
+    } catch (_: VaultAuthenticationException) {
+      wrongOwnerPinRejected = true
+    }
+    assertTrue(wrongOwnerPinRejected)
+
+    val unlocked = engine.decryptWithImei(envelope, deviceOneImei, secondaryPin = "owner-4421")
+    assertEquals(entries, unlocked.accounts)
   }
 
   @Test
@@ -175,5 +241,123 @@ class VaultCryptoAndImeiTest {
     assertFalse(pwd.any { it in "0O1lI|" })
     assertTrue(PasswordGenerator.estimateEntropyBits(pwd) > 100.0)
     assertEquals(PasswordStrength.FORTRESS, PasswordGenerator.evaluateStrength(pwd))
+  }
+
+  @Test
+  fun hardwareKeyVault_supportsKeystoreUnlock_andCrossDeviceRecovery() {
+    val engine = AesVaultCryptoEngine()
+    val entries =
+      listOf(
+        AccountEntry(
+          id = "acc-hw-1",
+          title = "Corporate SSO",
+          category = AccountCategory.WORK,
+          username = "owner@corp.io",
+          password = "HwKey!2026#Vault",
+        )
+      )
+    val hwSecretOne = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    val hwSecretOther = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+
+    val (envelope, _) =
+      engine.createEncryptedVault(
+        accounts = entries,
+        credentials =
+          VaultCredentials(
+            binding = DeviceBindingCredential.HardwareKey(hwSecretOne),
+            secondaryPin = "5521",
+            recoveryPin = "recover-hw-88",
+          ),
+        iterations = 1000,
+      )
+    val parsed = engine.parseEnvelope(engine.serializeEnvelope(envelope))
+    assertEquals(DeviceBindingType.ANDROID_KEYSTORE, parsed.deviceBindingType)
+
+    // Same phone Keystore secret + correct Owner PIN unlocks
+    val unlocked = engine.decryptWithHardwareKey(parsed, hwSecretOne, ownerPin = "5521")
+    assertEquals(entries, unlocked.accounts)
+
+    // Wrong Keystore secret (different phone) must fail even with correct Owner PIN
+    var wrongHwRejected = false
+    try {
+      engine.decryptWithHardwareKey(parsed, hwSecretOther, ownerPin = "5521")
+    } catch (_: VaultAuthenticationException) {
+      wrongHwRejected = true
+    }
+    assertTrue(wrongHwRejected)
+
+    // Wrong Owner PIN must fail even on the original phone
+    var wrongPinRejected = false
+    try {
+      engine.decryptWithHardwareKey(parsed, hwSecretOne, ownerPin = "0000")
+    } catch (_: VaultAuthenticationException) {
+      wrongPinRejected = true
+    }
+    assertTrue(wrongPinRejected)
+
+    // Recovery PIN recovers accounts so they can be re-keyed on a new Android 10+ or <10 device
+    val recovered = engine.decryptWithRecoveryPin(parsed, "recover-hw-88")
+    assertEquals(entries, recovered)
+  }
+
+  @Test
+  fun tamperedEnvelope_rejectsKdfDos_downgrade_andMalformedCryptoParameters() {
+    val engine = AesVaultCryptoEngine()
+    val entries =
+      listOf(
+        AccountEntry(
+          id = "acc-sec-1",
+          title = "Security Audit Entry",
+          category = AccountCategory.BANKING,
+          username = "auditor",
+          password = "Audit#2026!Secret",
+        )
+      )
+    val (validEnvelope, _) =
+      engine.createEncryptedVault(
+        accounts = entries,
+        credentials =
+          VaultCredentials(
+            imei = deviceOneImei,
+            secondaryPin = "8421",
+            recoveryPin = "recover-9942",
+          ),
+        iterations = 1000,
+      )
+
+    val validBytes = engine.serializeEnvelope(validEnvelope)
+    val validJson = String(validBytes, Charsets.UTF_8)
+
+    // 1. Reject KDF iteration CPU DoS inflation (2 billion rounds)
+    val dosEnvelope =
+      validEnvelope.copy(imeiSlot = validEnvelope.imeiSlot.copy(kdfIterations = 2_000_000_000))
+    val dosRejected =
+      runCatching { engine.parseEnvelope(engine.serializeEnvelope(dosEnvelope)) }.isFailure
+    assertTrue(dosRejected)
+
+    // 2. Reject weak KDF iteration downgrade (1 round)
+    val weakIterEnvelope =
+      validEnvelope.copy(imeiSlot = validEnvelope.imeiSlot.copy(kdfIterations = 1))
+    val weakIterRejected =
+      runCatching { engine.parseEnvelope(engine.serializeEnvelope(weakIterEnvelope)) }.isFailure
+    assertTrue(weakIterRejected)
+
+    // 3. Reject cipher downgrade (e.g., AES/ECB/PKCS5Padding)
+    val downgradeJson = validJson.replace("AES/GCM/NoPadding", "AES/ECB/PKCS5Padding")
+    val downgradeRejected =
+      runCatching { engine.parseEnvelope(downgradeJson.toByteArray(Charsets.UTF_8)) }.isFailure
+    assertTrue(downgradeRejected)
+
+    // 4. Reject short salt or invalid 4-byte IV
+    val badIvEnvelope = validEnvelope.copy(dataIvBase64 = "AAAA")
+    val badIvRejected =
+      runCatching { engine.parseEnvelope(engine.serializeEnvelope(badIvEnvelope)) }.isFailure
+    assertTrue(badIvRejected)
+
+    // 5. Reject malformed Base64 cleanly
+    val badB64Envelope = validEnvelope.copy(dataIvBase64 = "!!!not-base64!!!")
+    val badB64Rejected =
+      runCatching { engine.parseEnvelope(engine.serializeEnvelope(badB64Envelope)) }.isFailure
+    assertTrue(badB64Rejected)
   }
 }

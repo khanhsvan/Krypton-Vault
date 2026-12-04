@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Dialpad
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PermDeviceInformation
@@ -56,14 +57,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.crypto.ImeiValidator
+import com.example.crypto.PasswordStrength
 import com.example.model.AccountCategory
 import com.example.model.AppThemeMode
+import com.example.model.AutoLockDuration
 import com.example.model.ImeiAcquisitionMode
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.util.AppLanguage
 
 @Composable
 fun ObsidianBackdrop(
@@ -105,14 +111,48 @@ fun ThemeModeChip(
       AppThemeMode.LIGHT -> Icons.Filled.LightMode
       AppThemeMode.DARK -> Icons.Filled.DarkMode
     }
+  val label = localizedThemeLabel(themeMode)
   AssistChip(
     onClick = onClick,
     modifier = modifier.testTag("theme_mode_chip"),
-    label = { Text(themeMode.label) },
+    label = { Text(label) },
     leadingIcon = {
       Icon(
         imageVector = icon,
-        contentDescription = "Theme mode: ${themeMode.label}",
+        contentDescription = stringResource(R.string.theme_mode_cd, label),
+        modifier = Modifier.size(16.dp),
+      )
+    },
+    colors =
+      AssistChipDefaults.assistChipColors(
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        labelColor = MaterialTheme.colorScheme.onSurface,
+        leadingIconContentColor = MaterialTheme.colorScheme.primary,
+      ),
+  )
+}
+
+@Composable
+fun LanguageModeChip(
+  language: AppLanguage,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val shortLabel =
+    when (language) {
+      AppLanguage.SYSTEM -> stringResource(R.string.language_chip_auto)
+      AppLanguage.ENGLISH -> stringResource(R.string.language_chip_en)
+      AppLanguage.VIETNAMESE -> stringResource(R.string.language_chip_vi)
+    }
+  val fullLabel = localizedLanguageLabel(language)
+  AssistChip(
+    onClick = onClick,
+    modifier = modifier.testTag("language_mode_chip"),
+    label = { Text(shortLabel) },
+    leadingIcon = {
+      Icon(
+        imageVector = Icons.Filled.Language,
+        contentDescription = stringResource(R.string.language_cd, fullLabel),
         modifier = Modifier.size(16.dp),
       )
     },
@@ -152,6 +192,77 @@ fun CipherStatusBadge(
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onPrimaryContainer,
       )
+    }
+  }
+}
+
+@Composable
+fun HardwareKeyStatusCard(
+  isReady: Boolean,
+  isCreatingNew: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  Card(
+    modifier = modifier.fillMaxWidth().testTag("hardware_keystore_card"),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border =
+      BorderStroke(
+        1.dp,
+        if (isReady) {
+          MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+        } else {
+          MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+        },
+      ),
+    shape = MaterialTheme.shapes.medium,
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      verticalAlignment = Alignment.Top,
+    ) {
+      Surface(
+        shape = MaterialTheme.shapes.small,
+        color =
+          if (isReady) {
+            MaterialTheme.colorScheme.primaryContainer
+          } else {
+            MaterialTheme.colorScheme.errorContainer
+          },
+      ) {
+        Icon(
+          imageVector = if (isReady) Icons.Filled.Lock else Icons.Filled.ErrorOutline,
+          contentDescription = null,
+          tint =
+            if (isReady) {
+              MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+              MaterialTheme.colorScheme.onErrorContainer
+            },
+          modifier = Modifier.padding(10.dp).size(20.dp),
+        )
+      }
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+          text =
+            stringResource(
+              if (isReady) R.string.hw_key_ready_title else R.string.hw_key_missing_title
+            ),
+          style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+          text =
+            stringResource(
+              when {
+                !isReady -> R.string.hw_key_missing_desc
+                isCreatingNew -> R.string.hw_key_create_desc
+                else -> R.string.hw_key_unlock_desc
+              }
+            ),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
     }
   }
 }
@@ -198,7 +309,7 @@ fun ImeiInputCard(
             modifier = Modifier.size(18.dp),
           )
           Text(
-            text = "Device IMEI Authentication",
+            text = stringResource(R.string.imei_auth_title),
             style = MaterialTheme.typography.titleMedium,
           )
         }
@@ -220,19 +331,20 @@ fun ImeiInputCard(
             Triple(
               MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
               MaterialTheme.colorScheme.onPrimaryContainer,
-              "Hardware IMEI auto-read succeeded on this device.",
+              stringResource(R.string.imei_banner_auto_ok),
             )
           ImeiAcquisitionMode.AUTO_READ_NEEDS_PERMISSION ->
             Triple(
               MaterialTheme.colorScheme.surfaceContainer,
               MaterialTheme.colorScheme.primary,
-              "Grant phone state permission to auto-read IMEI, or enter from *#06#.",
+              stringResource(R.string.imei_banner_needs_perm),
             )
-          ImeiAcquisitionMode.MANUAL_VERIFICATION_ANDROID_10_PLUS ->
+          ImeiAcquisitionMode.ANDROID_KEYSTORE_HARDWARE,
+          ImeiAcquisitionMode.MANUAL_VERIFICATION_FALLBACK ->
             Triple(
               MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
               MaterialTheme.colorScheme.onTertiaryContainer,
-              "Android 10+ restricts automatic IMEI reads. Dial *#06# to verify your hardware IMEI.",
+              stringResource(R.string.imei_banner_fallback),
             )
         }
 
@@ -264,7 +376,7 @@ fun ImeiInputCard(
         value = digits,
         onValueChange = { onImeiChange(ImeiValidator.normalize(it)) },
         modifier = Modifier.fillMaxWidth().testTag("imei_input"),
-        label = { Text("15-Digit Device IMEI") },
+        label = { Text(stringResource(R.string.imei_label)) },
         placeholder = {
           Text(
             text = "356938035643809",
@@ -275,13 +387,19 @@ fun ImeiInputCard(
         textStyle = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
         singleLine = true,
         leadingIcon = {
-          Icon(imageVector = Icons.Filled.Badge, contentDescription = "IMEI digits")
+          Icon(
+            imageVector = Icons.Filled.Badge,
+            contentDescription = stringResource(R.string.imei_digits_cd),
+          )
         },
         trailingIcon = {
           if (isComplete) {
             Icon(
               imageVector = if (isLuhnValid) Icons.Filled.CheckCircle else Icons.Filled.ErrorOutline,
-              contentDescription = if (isLuhnValid) "Valid IMEI" else "Invalid IMEI checksum",
+              contentDescription =
+                stringResource(
+                  if (isLuhnValid) R.string.imei_valid_cd else R.string.imei_invalid_cd
+                ),
               tint =
                 if (isLuhnValid) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
             )
@@ -291,9 +409,9 @@ fun ImeiInputCard(
         supportingText = {
           val msg =
             when {
-              isLuhnValid -> "Luhn checksum verified • Ready for AES-256 key derivation"
-              isComplete -> "Invalid IMEI check digit — double check *#06#"
-              else -> "Never stored on disk or SD card"
+              isLuhnValid -> stringResource(R.string.imei_luhn_valid)
+              isComplete -> stringResource(R.string.imei_luhn_invalid)
+              else -> stringResource(R.string.imei_never_stored)
             }
           Text(
             text = msg,
@@ -320,7 +438,10 @@ fun ImeiInputCard(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        if (imeiMode != ImeiAcquisitionMode.MANUAL_VERIFICATION_ANDROID_10_PLUS) {
+        if (
+          imeiMode == ImeiAcquisitionMode.AUTO_READ_AVAILABLE ||
+            imeiMode == ImeiAcquisitionMode.AUTO_READ_NEEDS_PERMISSION
+        ) {
           OutlinedButton(
             onClick = onAutoReadClick,
             modifier = Modifier.testTag("auto_read_imei_button"),
@@ -332,13 +453,13 @@ fun ImeiInputCard(
               modifier = Modifier.size(16.dp),
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Auto-Read IMEI")
+            Text(stringResource(R.string.auto_read_imei))
           }
         }
         AssistChip(
           onClick = onDialCheckClick,
           modifier = Modifier.testTag("dial_imei_chip"),
-          label = { Text("Open Dialer (*#06#)") },
+          label = { Text(stringResource(R.string.open_dialer_imei)) },
           leadingIcon = {
             Icon(
               imageVector = Icons.Filled.Dialpad,
@@ -356,7 +477,7 @@ fun ImeiInputCard(
         AssistChip(
           onClick = onOpenAboutPhoneClick,
           modifier = Modifier.testTag("about_phone_imei_chip"),
-          label = { Text("About Phone IMEI") },
+          label = { Text(stringResource(R.string.about_phone_imei)) },
           leadingIcon = {
             Icon(
               imageVector = Icons.Filled.PermDeviceInformation,
@@ -385,3 +506,59 @@ fun categoryIcon(category: AccountCategory): ImageVector =
     AccountCategory.SHOPPING -> Icons.Filled.ShoppingBag
     AccountCategory.PERSONAL -> Icons.Filled.Person
   }
+
+@Composable
+fun localizedCategoryLabel(category: AccountCategory): String =
+  stringResource(
+    when (category) {
+      AccountCategory.BANKING -> R.string.cat_banking
+      AccountCategory.SOCIAL -> R.string.cat_social
+      AccountCategory.WORK -> R.string.cat_work
+      AccountCategory.CLOUD -> R.string.cat_cloud
+      AccountCategory.SHOPPING -> R.string.cat_shopping
+      AccountCategory.PERSONAL -> R.string.cat_personal
+    }
+  )
+
+@Composable
+fun localizedThemeLabel(mode: AppThemeMode): String =
+  stringResource(
+    when (mode) {
+      AppThemeMode.SYSTEM -> R.string.theme_mode_system
+      AppThemeMode.LIGHT -> R.string.theme_mode_light
+      AppThemeMode.DARK -> R.string.theme_mode_dark
+    }
+  )
+
+@Composable
+fun localizedAutoLockLabel(duration: AutoLockDuration): String =
+  stringResource(
+    when (duration) {
+      AutoLockDuration.ONE_MINUTE -> R.string.lock_1_min
+      AutoLockDuration.THREE_MINUTES -> R.string.lock_3_min
+      AutoLockDuration.FIVE_MINUTES -> R.string.lock_5_min
+      AutoLockDuration.TEN_MINUTES -> R.string.lock_10_min
+      AutoLockDuration.FIFTEEN_MINUTES -> R.string.lock_15_min
+    }
+  )
+
+@Composable
+fun localizedStrengthLabel(strength: PasswordStrength): String =
+  stringResource(
+    when (strength) {
+      PasswordStrength.WEAK -> R.string.strength_weak
+      PasswordStrength.FAIR -> R.string.strength_fair
+      PasswordStrength.STRONG -> R.string.strength_strong
+      PasswordStrength.FORTRESS -> R.string.strength_fortress
+    }
+  )
+
+@Composable
+fun localizedLanguageLabel(language: AppLanguage): String =
+  stringResource(
+    when (language) {
+      AppLanguage.SYSTEM -> R.string.language_system
+      AppLanguage.ENGLISH -> R.string.language_english
+      AppLanguage.VIETNAMESE -> R.string.language_vietnamese
+    }
+  )

@@ -41,10 +41,12 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -56,6 +58,7 @@ import com.example.model.AccountCategory
 import com.example.model.AccountEntry
 import com.example.model.VaultSessionState
 import com.example.ui.components.categoryIcon
+import com.example.ui.components.localizedCategoryLabel
 import com.example.ui.theme.JetBrainsMonoFamily
 
 @Composable
@@ -67,6 +70,9 @@ fun VaultDashboardScreen(
   onAddAccount: () -> Unit,
   onCopyText: (label: String, value: String) -> Unit,
 ) {
+  val copyUsernameLabel = stringResource(R.string.copy_label_username)
+  val copyPasswordLabel = stringResource(R.string.copy_label_password)
+
   val filteredAccounts =
     remember(state.accounts, state.selectedCategory, state.searchQuery) {
       val query = state.searchQuery.trim().lowercase()
@@ -101,7 +107,10 @@ fun VaultDashboardScreen(
         trailingIcon = {
           if (state.searchQuery.isNotEmpty()) {
             IconButton(onClick = { onSearchQueryChange("") }) {
-              Icon(imageVector = Icons.Filled.Close, contentDescription = "Clear search")
+              Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = stringResource(R.string.clear_search_cd),
+              )
             }
           }
         },
@@ -122,7 +131,7 @@ fun VaultDashboardScreen(
         FilterChip(
           selected = state.selectedCategory == null,
           onClick = { onSelectCategory(null) },
-          label = { Text("All (${state.accounts.size})") },
+          label = { Text(stringResource(R.string.category_all_count, state.accounts.size)) },
           colors =
             FilterChipDefaults.filterChipColors(
               selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -132,12 +141,13 @@ fun VaultDashboardScreen(
         )
         AccountCategory.entries.forEach { category ->
           val count = state.accounts.count { it.category == category }
+          val catLabel = localizedCategoryLabel(category)
           FilterChip(
             selected = state.selectedCategory == category,
             onClick = {
               onSelectCategory(if (state.selectedCategory == category) null else category)
             },
-            label = { Text(if (count > 0) "${category.label} ($count)" else category.label) },
+            label = { Text(if (count > 0) "$catLabel ($count)" else catLabel) },
             leadingIcon = {
               Icon(
                 imageVector = categoryIcon(category),
@@ -172,8 +182,8 @@ fun VaultDashboardScreen(
             AccountVaultCard(
               account = account,
               onEdit = { onEditAccount(account) },
-              onCopyUsername = { onCopyText("Username", account.username) },
-              onCopyPassword = { onCopyText("Password", account.password) },
+              onCopyUsername = { onCopyText(copyUsernameLabel, account.username) },
+              onCopyPassword = { onCopyText(copyPasswordLabel, account.password) },
             )
           }
         }
@@ -190,6 +200,13 @@ private fun AccountVaultCard(
   onCopyPassword: () -> Unit,
 ) {
   var revealed by remember(account.id) { mutableStateOf(false) }
+  LaunchedEffect(revealed) {
+    if (revealed) {
+      delay(30_000L)
+      revealed = false
+    }
+  }
+  val catLabel = localizedCategoryLabel(account.category)
 
   Card(
     modifier =
@@ -221,7 +238,7 @@ private fun AccountVaultCard(
           ) {
             Icon(
               imageVector = categoryIcon(account.category),
-              contentDescription = account.category.label,
+              contentDescription = catLabel,
               tint = MaterialTheme.colorScheme.onPrimaryContainer,
               modifier = Modifier.padding(10.dp).size(20.dp),
             )
@@ -236,9 +253,9 @@ private fun AccountVaultCard(
             Text(
               text =
                 if (account.website.isNotBlank()) {
-                  "${account.category.label} • ${account.website}"
+                  "$catLabel • ${account.website}"
                 } else {
-                  account.category.label
+                  catLabel
                 },
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -250,7 +267,7 @@ private fun AccountVaultCard(
         IconButton(onClick = onEdit) {
           Icon(
             imageVector = Icons.Filled.Edit,
-            contentDescription = "Edit ${account.title}",
+            contentDescription = stringResource(R.string.edit_item_cd, account.title),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
@@ -267,7 +284,7 @@ private fun AccountVaultCard(
         ) {
           Column(modifier = Modifier.weight(1f)) {
             Text(
-              text = "USERNAME",
+              text = stringResource(R.string.label_username),
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -281,7 +298,7 @@ private fun AccountVaultCard(
           IconButton(onClick = onCopyUsername) {
             Icon(
               imageVector = Icons.Filled.ContentCopy,
-              contentDescription = "Copy username",
+              contentDescription = stringResource(R.string.copy_username_cd),
               tint = MaterialTheme.colorScheme.primary,
               modifier = Modifier.size(18.dp),
             )
@@ -300,7 +317,7 @@ private fun AccountVaultCard(
         ) {
           Column(modifier = Modifier.weight(1f)) {
             Text(
-              text = "SECRET",
+              text = stringResource(R.string.label_secret),
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -317,7 +334,10 @@ private fun AccountVaultCard(
               Icon(
                 imageVector =
                   if (revealed) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                contentDescription = if (revealed) "Hide password" else "Reveal password",
+                contentDescription =
+                  stringResource(
+                    if (revealed) R.string.hide_password_cd else R.string.reveal_password_cd
+                  ),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
               )
@@ -325,7 +345,7 @@ private fun AccountVaultCard(
             IconButton(onClick = onCopyPassword) {
               Icon(
                 imageVector = Icons.Filled.ContentCopy,
-                contentDescription = "Copy password",
+                contentDescription = stringResource(R.string.copy_password_cd),
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp),
               )

@@ -43,14 +43,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.crypto.PasswordGenerator
 import com.example.crypto.PasswordOptions
 import com.example.model.AccountCategory
 import com.example.model.AccountEntry
 import com.example.ui.components.categoryIcon
+import com.example.ui.components.localizedCategoryLabel
 import com.example.ui.theme.JetBrainsMonoFamily
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -100,7 +103,8 @@ fun AccountEditorSheet(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Text(
-          text = if (isNew) "Encrypt New Account" else "Edit Account",
+          text =
+            stringResource(if (isNew) R.string.editor_new_title else R.string.editor_edit_title),
           style = MaterialTheme.typography.headlineSmall,
         )
         if (!isNew && onDelete != null) {
@@ -118,7 +122,7 @@ fun AccountEditorSheet(
               modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(4.dp))
-            Text("Delete", color = MaterialTheme.colorScheme.error)
+            Text(stringResource(R.string.delete_action), color = MaterialTheme.colorScheme.error)
           }
         }
       }
@@ -132,7 +136,7 @@ fun AccountEditorSheet(
           FilterChip(
             selected = selected,
             onClick = { category = cat },
-            label = { Text(cat.label) },
+            label = { Text(localizedCategoryLabel(cat)) },
             leadingIcon = {
               Icon(
                 imageVector = categoryIcon(cat),
@@ -155,8 +159,8 @@ fun AccountEditorSheet(
         value = title,
         onValueChange = { title = it },
         modifier = Modifier.fillMaxWidth().testTag("account_title_input"),
-        label = { Text("Service or Account Name *") },
-        placeholder = { Text("e.g., Chase Bank, GitHub, Proton") },
+        label = { Text(stringResource(R.string.editor_title_label)) },
+        placeholder = { Text(stringResource(R.string.editor_title_placeholder)) },
         singleLine = true,
         colors =
           OutlinedTextFieldDefaults.colors(
@@ -169,7 +173,7 @@ fun AccountEditorSheet(
         value = username,
         onValueChange = { username = it },
         modifier = Modifier.fillMaxWidth().testTag("account_username_input"),
-        label = { Text("Username / Email / ID *") },
+        label = { Text(stringResource(R.string.editor_username_label)) },
         singleLine = true,
         colors =
           OutlinedTextFieldDefaults.colors(
@@ -183,7 +187,7 @@ fun AccountEditorSheet(
           value = password,
           onValueChange = { password = it },
           modifier = Modifier.fillMaxWidth().testTag("account_password_input"),
-          label = { Text("Password / Secret Key *") },
+          label = { Text(stringResource(R.string.editor_password_label)) },
           singleLine = true,
           textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFamily),
           visualTransformation =
@@ -193,7 +197,10 @@ fun AccountEditorSheet(
               Icon(
                 imageVector =
                   if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                contentDescription = if (showPassword) "Hide password" else "Show password",
+                contentDescription =
+                  stringResource(
+                    if (showPassword) R.string.hide_password_cd else R.string.reveal_password_cd
+                  ),
               )
             }
           },
@@ -219,7 +226,7 @@ fun AccountEditorSheet(
           )
           Spacer(modifier = Modifier.width(6.dp))
           Text(
-            "Generate 20-Char Fortress Password",
+            stringResource(R.string.editor_generate_inline),
             color = MaterialTheme.colorScheme.primary,
           )
         }
@@ -229,7 +236,7 @@ fun AccountEditorSheet(
         value = website,
         onValueChange = { website = it },
         modifier = Modifier.fillMaxWidth().testTag("account_website_input"),
-        label = { Text("Website / Domain (Optional)") },
+        label = { Text(stringResource(R.string.editor_website_label)) },
         placeholder = { Text("https://example.com") },
         singleLine = true,
         colors =
@@ -243,7 +250,7 @@ fun AccountEditorSheet(
         value = notes,
         onValueChange = { notes = it },
         modifier = Modifier.fillMaxWidth().testTag("account_notes_input"),
-        label = { Text("Encrypted Notes / Recovery Hints (Optional)") },
+        label = { Text(stringResource(R.string.editor_notes_label)) },
         minLines = 2,
         maxLines = 4,
         colors =
@@ -292,7 +299,8 @@ fun AccountEditorSheet(
         shape = MaterialTheme.shapes.medium,
       ) {
         Text(
-          text = if (isNew) "Encrypt & Write to SD Card" else "Update Encrypted Record",
+          text =
+            stringResource(if (isNew) R.string.editor_save_new else R.string.editor_save_existing),
           style = MaterialTheme.typography.titleMedium,
         )
       }

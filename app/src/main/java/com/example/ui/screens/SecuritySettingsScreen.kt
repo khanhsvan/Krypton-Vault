@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
@@ -59,25 +60,33 @@ import com.example.R
 import com.example.crypto.ImeiValidator
 import com.example.model.AppThemeMode
 import com.example.model.AutoLockDuration
+import com.example.model.DeviceBindingType
 import com.example.model.SecuritySettings
 import com.example.model.VaultSessionState
+import com.example.ui.components.localizedAutoLockLabel
+import com.example.ui.components.localizedLanguageLabel
+import com.example.ui.components.localizedThemeLabel
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.util.AppLanguage
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SecuritySettingsScreen(
   vaultState: VaultSessionState.Unlocked,
   settings: SecuritySettings,
+  appLanguage: AppLanguage,
+  targetBindingType: DeviceBindingType,
   onSelectAutoLock: (AutoLockDuration) -> Unit,
   onToggleLockOnBackground: (Boolean) -> Unit,
   onToggleScreenshotShield: (Boolean) -> Unit,
   onSelectThemeMode: (AppThemeMode) -> Unit,
+  onSelectLanguage: (AppLanguage) -> Unit,
   onRelocateSdFolder: () -> Unit,
   onExportEncryptedCopy: () -> Unit,
   onRotateCredentials: (
     newImei: String,
     newRecoveryPin: String,
-    newSecondaryPin: String?,
+    newOwnerPin: String,
     onResult: (Boolean, String) -> Unit,
   ) -> Unit,
   onLockNow: () -> Unit,
@@ -101,6 +110,54 @@ fun SecuritySettingsScreen(
         style = MaterialTheme.typography.headlineMedium,
       )
 
+      // Language Card (System / English / Tiếng Việt)
+      Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = MaterialTheme.shapes.medium,
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Language,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(20.dp),
+            )
+            Text(
+              text = stringResource(R.string.language_title),
+              style = MaterialTheme.typography.titleMedium,
+            )
+          }
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            AppLanguage.entries.forEach { lang ->
+              FilterChip(
+                selected = appLanguage == lang,
+                onClick = { onSelectLanguage(lang) },
+                label = { Text(localizedLanguageLabel(lang)) },
+                modifier = Modifier.testTag("language_option_${lang.name.lowercase()}"),
+                colors =
+                  FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                  ),
+              )
+            }
+          }
+        }
+      }
+
       // Appearance (System / Light / Dark) Card
       Card(
         modifier = Modifier.fillMaxWidth(),
@@ -122,7 +179,10 @@ fun SecuritySettingsScreen(
               tint = MaterialTheme.colorScheme.primary,
               modifier = Modifier.size(20.dp),
             )
-            Text(text = "Appearance Theme", style = MaterialTheme.typography.titleMedium)
+            Text(
+              text = stringResource(R.string.appearance_theme_title),
+              style = MaterialTheme.typography.titleMedium,
+            )
           }
           FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -138,7 +198,7 @@ fun SecuritySettingsScreen(
               FilterChip(
                 selected = settings.themeMode == mode,
                 onClick = { onSelectThemeMode(mode) },
-                label = { Text(mode.label) },
+                label = { Text(localizedThemeLabel(mode)) },
                 leadingIcon = {
                   Icon(
                     imageVector = icon,
@@ -194,7 +254,11 @@ fun SecuritySettingsScreen(
           )
           Text(
             text =
-              "File: krypton_vault.aes • ${vaultState.folderInfo.fileSizeBytes} bytes • ${vaultState.accounts.size} encrypted accounts",
+              stringResource(
+                R.string.sd_location_meta,
+                vaultState.folderInfo.fileSizeBytes,
+                vaultState.accounts.size,
+              ),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -214,7 +278,7 @@ fun SecuritySettingsScreen(
                 modifier = Modifier.size(16.dp),
               )
               Spacer(modifier = Modifier.width(6.dp))
-              Text("Migrate Folder")
+              Text(stringResource(R.string.migrate_folder_action))
             }
             OutlinedButton(
               onClick = onExportEncryptedCopy,
@@ -228,7 +292,10 @@ fun SecuritySettingsScreen(
                 modifier = Modifier.size(16.dp),
               )
               Spacer(modifier = Modifier.width(6.dp))
-              Text("Export .aes", color = MaterialTheme.colorScheme.primary)
+              Text(
+                stringResource(R.string.export_aes_action),
+                color = MaterialTheme.colorScheme.primary,
+              )
             }
           }
         }
@@ -256,13 +323,19 @@ fun SecuritySettingsScreen(
               modifier = Modifier.size(20.dp),
             )
             Text(
-              text = "Re-Key Vault & Update Credentials",
+              text = stringResource(R.string.rekey_card_title),
               style = MaterialTheme.typography.titleMedium,
             )
           }
           Text(
             text =
-              "Generates a fresh 256-bit AES vault key and updates your bound Device IMEI, Recovery PIN, and optional Master PIN on the SD card.",
+              stringResource(
+                if (targetBindingType == DeviceBindingType.ANDROID_KEYSTORE) {
+                  R.string.rekey_card_keystore_desc
+                } else {
+                  R.string.rekey_card_imei_desc
+                }
+              ),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -278,7 +351,17 @@ fun SecuritySettingsScreen(
               modifier = Modifier.size(16.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Update IMEI, Recovery PIN & Vault Key", color = MaterialTheme.colorScheme.primary)
+            Text(
+              text =
+                stringResource(
+                  if (targetBindingType == DeviceBindingType.ANDROID_KEYSTORE) {
+                    R.string.rekey_button_keystore
+                  } else {
+                    R.string.rekey_button_imei
+                  }
+                ),
+              color = MaterialTheme.colorScheme.primary,
+            )
           }
         }
       }
@@ -307,7 +390,7 @@ fun SecuritySettingsScreen(
               FilterChip(
                 selected = settings.autoLockDuration == duration,
                 onClick = { onSelectAutoLock(duration) },
-                label = { Text(duration.label) },
+                label = { Text(localizedAutoLockLabel(duration)) },
                 colors =
                   FilterChipDefaults.filterChipColors(
                     selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -387,12 +470,38 @@ fun SecuritySettingsScreen(
               tint = MaterialTheme.colorScheme.primary,
               modifier = Modifier.size(18.dp),
             )
-            Text("Cryptographic Audit", style = MaterialTheme.typography.titleMedium)
+            Text(
+              text = stringResource(R.string.crypto_audit_title),
+              style = MaterialTheme.typography.titleMedium,
+            )
           }
-          AuditRow("Cipher Suite", "AES-256-GCM (256-bit DEK, 128-bit tag)")
-          AuditRow("Key Slots", "Slot 1: Device IMEI • Slot 2: Recovery PIN")
-          AuditRow("Key Derivation", "PBKDF2-HMAC-SHA256 • 310,000 rounds")
-          AuditRow("Persistence", "SAF Removable SD Card (Zero Cloud)")
+          val activeBinding = vaultState.folderInfo.existingEnvelope?.deviceBindingType ?: targetBindingType
+          AuditRow(
+            stringResource(R.string.audit_cipher_label),
+            stringResource(R.string.audit_cipher_val),
+          )
+          AuditRow(
+            stringResource(R.string.audit_slots_label),
+            stringResource(
+              if (activeBinding == DeviceBindingType.ANDROID_KEYSTORE) {
+                R.string.audit_slots_keystore
+              } else {
+                R.string.audit_slots_imei
+              }
+            ),
+          )
+          AuditRow(
+            stringResource(R.string.audit_kdf_label),
+            stringResource(R.string.audit_kdf_val),
+          )
+          AuditRow(
+            stringResource(R.string.audit_bruteforce_label),
+            stringResource(R.string.audit_bruteforce_val),
+          )
+          AuditRow(
+            stringResource(R.string.audit_persistence_label),
+            stringResource(R.string.audit_persistence_val),
+          )
         }
       }
 
@@ -425,9 +534,10 @@ fun SecuritySettingsScreen(
 
   if (showRotateDialog) {
     RotateCredentialsDialog(
+      useKeystore = targetBindingType == DeviceBindingType.ANDROID_KEYSTORE,
       onDismiss = { showRotateDialog = false },
-      onConfirm = { newImei, newRecoveryPin, newSecondaryPin, onError ->
-        onRotateCredentials(newImei, newRecoveryPin, newSecondaryPin) { ok, msg ->
+      onConfirm = { newImei, newRecoveryPin, newOwnerPin, onError ->
+        onRotateCredentials(newImei, newRecoveryPin, newOwnerPin) { ok, msg ->
           if (ok) {
             showRotateDialog = false
           } else {
@@ -441,51 +551,62 @@ fun SecuritySettingsScreen(
 
 @Composable
 private fun RotateCredentialsDialog(
+  useKeystore: Boolean,
   onDismiss: () -> Unit,
   onConfirm: (
     newImei: String,
     newRecoveryPin: String,
-    newSecondaryPin: String?,
+    newOwnerPin: String,
     onError: (String) -> Unit,
   ) -> Unit,
 ) {
   var imei by remember { mutableStateOf("") }
+  var ownerPin by remember { mutableStateOf("") }
   var recoveryPin by remember { mutableStateOf("") }
-  var secondaryPin by remember { mutableStateOf("") }
   var errorMsg by remember { mutableStateOf<String?>(null) }
 
-  val canSubmit = ImeiValidator.isValidImei(imei) && recoveryPin.trim().length >= 6
+  val deviceReady = useKeystore || ImeiValidator.isValidImei(imei)
+  val canSubmit =
+    deviceReady &&
+      ownerPin.trim().length >= 4 &&
+      recoveryPin.trim().length >= 6
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Rotate Keys & Update Security") },
+    title = { Text(stringResource(R.string.rotate_dialog_title)) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-          text = "Re-encrypts all accounts with a brand-new 256-bit key on your SD card.",
+          text =
+            stringResource(
+              if (useKeystore) R.string.rotate_dialog_keystore_desc else R.string.rotate_dialog_imei_desc
+            ),
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (!useKeystore) {
+          OutlinedTextField(
+            value = imei,
+            onValueChange = { imei = ImeiValidator.normalize(it) },
+            label = { Text(stringResource(R.string.rotate_dialog_imei_label)) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
+          )
+        }
         OutlinedTextField(
-          value = imei,
-          onValueChange = { imei = ImeiValidator.normalize(it) },
-          label = { Text("15-Digit Device IMEI (*#06#)") },
+          value = ownerPin,
+          onValueChange = { ownerPin = it },
+          label = { Text(stringResource(R.string.rotate_dialog_owner_pin_label)) },
           singleLine = true,
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-          textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
-        )
-        OutlinedTextField(
-          value = recoveryPin,
-          onValueChange = { recoveryPin = it },
-          label = { Text("Recovery PIN (6+ chars)") },
-          singleLine = true,
+          isError = ownerPin.isNotEmpty() && ownerPin.trim().length < 4,
           visualTransformation = PasswordVisualTransformation(),
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         )
         OutlinedTextField(
-          value = secondaryPin,
-          onValueChange = { secondaryPin = it },
-          label = { Text("Optional Master PIN") },
+          value = recoveryPin,
+          onValueChange = { recoveryPin = it },
+          label = { Text(stringResource(R.string.rotate_dialog_recovery_pin_label)) },
           singleLine = true,
           visualTransformation = PasswordVisualTransformation(),
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -502,17 +623,17 @@ private fun RotateCredentialsDialog(
     confirmButton = {
       Button(
         onClick = {
-          onConfirm(imei, recoveryPin, secondaryPin.trim().takeIf { it.isNotEmpty() }) { err ->
+          onConfirm(imei, recoveryPin, ownerPin.trim()) { err ->
             errorMsg = err
           }
         },
         enabled = canSubmit,
       ) {
-        Text("Re-Key Vault")
+        Text(stringResource(R.string.rotate_dialog_confirm))
       }
     },
     dismissButton = {
-      TextButton(onClick = onDismiss) { Text("Cancel") }
+      TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel_action)) }
     },
   )
 }
@@ -528,6 +649,7 @@ private fun AuditRow(label: String, value: String) {
       style = MaterialTheme.typography.bodySmall,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    Spacer(modifier = Modifier.width(12.dp))
     Text(
       text = value,
       style = MaterialTheme.typography.labelSmall,

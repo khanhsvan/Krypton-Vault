@@ -1,6 +1,7 @@
 package com.example.crypto
 
 import com.example.model.AccountEntry
+import com.example.model.DeviceBindingType
 import com.example.model.EncryptedVaultEnvelope
 import com.example.model.VaultPayload
 import com.example.model.WrappedKeySlot
@@ -20,11 +21,26 @@ import javax.crypto.spec.SecretKeySpec
 class VaultAuthenticationException(message: String, cause: Throwable? = null) :
   Exception(message, cause)
 
+sealed class DeviceBindingCredential {
+  data class Imei(val imei: String) : DeviceBindingCredential()
+  data class HardwareKey(val deviceSecretHex: String) : DeviceBindingCredential()
+}
+
 data class VaultCredentials(
-  val imei: String,
-  val secondaryPin: String? = null,
+  val binding: DeviceBindingCredential,
+  val secondaryPin: String,
   val recoveryPin: String,
-)
+) {
+  constructor(
+    imei: String,
+    secondaryPin: String? = null,
+    recoveryPin: String,
+  ) : this(
+    binding = DeviceBindingCredential.Imei(imei),
+    secondaryPin = secondaryPin.orEmpty(),
+    recoveryPin = recoveryPin,
+  )
+}
 
 class DecryptedVaultSession(
   val accounts: List<AccountEntry>,
@@ -44,6 +60,9 @@ class AesVaultCryptoEngine(
     const val GCM_IV_SIZE_BYTES = 12
     const val GCM_TAG_BITS = 128
     const val DEFAULT_PBKDF2_ITERATIONS = 310_000
+    const val MIN_PBKDF2_ITERATIONS = 1_000
+    const val MAX_PBKDF2_ITERATIONS = 1_000_000
+    const val MAX_ENVELOPE_BYTES = 10 * 1024 * 1024
     private const val CIPHER_TRANSFORMATION = "AES/GCM/NoPadding"
     private const val HMAC_SHA256 = "HmacSHA256"
     private val PAYLOAD_AAD = "KRYPTON_VAULT_V2_PAYLOAD".toByteArray(StandardCharsets.UTF_8)
@@ -53,22 +72,40 @@ class AesVaultCryptoEngine(
 
   /**
    * Generates a fresh 256-bit DEK, encrypts [accounts] with AES-256-GCM, and wraps the DEK
-   * independently into both the Device IMEI slot and the Recovery PIN slot.
+   * independently into both Slot 1 (Device IMEI or Android Keystore secret + Owner Master PIN)
+   * and Slot 2 (Recovery PIN).
    */
   fun createEncryptedVault(
     accounts: List<AccountEntry>,
     credentials: VaultCredentials,
     iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
   ): Pair<EncryptedVaultEnvelope, ByteArray> {
-    val normalizedImei = ImeiValidator.normalize(credentials.imei)
-    require(ImeiValidator.isValidImei(normalizedImei)) {
-      "A valid 15-digit IMEI is required for AES-256 encryption."
-    }
     val cleanRecoveryPin = credentials.recoveryPin.trim()
     require(cleanRecoveryPin.length >= 6) {
       "Recovery PIN must be at least 6 characters to protect new-device recovery."
     }
-    val cleanSecondaryPin = credentials.secondaryPin?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanSecondaryPin = credentials.secondaryPin.trim()
+    require(cleanSecondaryPin.length >= 4) {
+      "Owner Master PIN (at least 4 characters) is required."
+    }
+
+    val (bindingType, slotSecret) =
+      when (val binding = credentials.binding) {
+        is DeviceBindingCredential.Imei -> {
+          val normalizedImei = ImeiValidator.normalize(binding.imei)
+          require(ImeiValidator.isValidImei(normalizedImei)) {
+            "A valid 15-digit IMEI is required for AES-256 encryption."
+          }
+          DeviceBindingType.IMEI to buildImeiSecret(normalizedImei, cleanSecondaryPin)
+        }
+        is DeviceBindingCredential.HardwareKey -> {
+          val cleanHex = binding.deviceSecretHex.trim()
+          require(cleanHex.length >= 32) {
+            "Hardware Keystore device secret is invalid or missing."
+          }
+          DeviceBindingType.ANDROID_KEYSTORE to buildHardwareKeySecret(cleanHex, cleanSecondaryPin)
+        }
+      }
 
     val dek = ByteArray(AES_KEY_SIZE_BYTES).also { secureRandom.nextBytes(it) }
     val dataIv = ByteArray(GCM_IV_SIZE_BYTES).also { secureRandom.nextBytes(it) }
@@ -76,18 +113,17 @@ class AesVaultCryptoEngine(
     val now = System.currentTimeMillis()
     val ciphertext = encryptPayloadBytes(accounts, dek, dataIv, now)
 
-    val imeiSecret = buildImeiSecret(normalizedImei, cleanSecondaryPin)
-    val imeiSlot = wrapDek(dek, imeiSecret, IMEI_SLOT_AAD, iterations)
-
+    val primarySlot = wrapDek(dek, slotSecret, IMEI_SLOT_AAD, iterations)
     val recoverySecret = buildRecoverySecret(cleanRecoveryPin)
     val recoverySlot = wrapDek(dek, recoverySecret, RECOVERY_SLOT_AAD, iterations)
 
     val envelope =
       EncryptedVaultEnvelope(
+        deviceBindingType = bindingType,
         dataIvBase64 = Base64Codec.encode(dataIv),
-        imeiSlot = imeiSlot,
+        imeiSlot = primarySlot,
         recoverySlot = recoverySlot,
-        hasSecondaryPin = cleanSecondaryPin != null,
+        hasSecondaryPin = true,
         accountCountHint = accounts.size,
         updatedAt = now,
         ciphertextBase64 = Base64Codec.encode(ciphertext),
@@ -121,6 +157,11 @@ class AesVaultCryptoEngine(
     imei: String,
     secondaryPin: String? = null,
   ): DecryptedVaultSession {
+    if (envelope.deviceBindingType != DeviceBindingType.IMEI) {
+      throw VaultAuthenticationException(
+        "This vault uses an Android Keystore hardware key. Use Owner PIN or Recovery PIN."
+      )
+    }
     val normalizedImei = ImeiValidator.normalize(imei)
     if (!ImeiValidator.isValidImei(normalizedImei)) {
       throw VaultAuthenticationException("Enter a valid 15-digit IMEI matching this device.")
@@ -128,7 +169,7 @@ class AesVaultCryptoEngine(
 
     val cleanSecondaryPin = secondaryPin?.trim()?.takeIf { it.isNotEmpty() }
     if (envelope.hasSecondaryPin && cleanSecondaryPin == null) {
-      throw VaultAuthenticationException("Master PIN is required alongside your device IMEI.")
+      throw VaultAuthenticationException("Owner Master PIN is required alongside your device IMEI.")
     }
 
     val imeiSecret = buildImeiSecret(normalizedImei, cleanSecondaryPin)
@@ -137,15 +178,41 @@ class AesVaultCryptoEngine(
         slot = envelope.imeiSlot,
         secret = imeiSecret,
         aad = IMEI_SLOT_AAD,
-        failureMessage = "Device IMEI or PIN authentication failed.",
+        failureMessage = "Device IMEI or Owner PIN authentication failed.",
       )
-    return try {
-      val accounts = decryptPayloadWithDek(envelope, dek)
-      DecryptedVaultSession(accounts = accounts, dekBytes = dek)
-    } catch (e: Exception) {
-      dek.fill(0)
-      throw e
+    return decryptSessionWithDek(envelope, dek)
+  }
+
+  fun decryptWithHardwareKey(
+    envelope: EncryptedVaultEnvelope,
+    deviceSecretHex: String,
+    ownerPin: String,
+  ): DecryptedVaultSession {
+    if (envelope.deviceBindingType != DeviceBindingType.ANDROID_KEYSTORE) {
+      throw VaultAuthenticationException(
+        "This vault is bound to a device IMEI. Enter the original IMEI or use Recovery PIN."
+      )
     }
+    val cleanHex = deviceSecretHex.trim()
+    if (cleanHex.length < 32) {
+      throw VaultAuthenticationException(
+        "Hardware security key unavailable. Use Recovery PIN to restore on this device."
+      )
+    }
+    val cleanPin = ownerPin.trim()
+    if (cleanPin.isEmpty()) {
+      throw VaultAuthenticationException("Owner Master PIN is required.")
+    }
+
+    val secret = buildHardwareKeySecret(cleanHex, cleanPin)
+    val dek =
+      unwrapDek(
+        slot = envelope.imeiSlot,
+        secret = secret,
+        aad = IMEI_SLOT_AAD,
+        failureMessage = "Incorrect Owner PIN or device hardware key mismatch.",
+      )
+    return decryptSessionWithDek(envelope, dek)
   }
 
   fun decryptWithRecoveryPin(
@@ -177,18 +244,36 @@ class AesVaultCryptoEngine(
     }
   }
 
+  private fun decryptSessionWithDek(
+    envelope: EncryptedVaultEnvelope,
+    dek: ByteArray,
+  ): DecryptedVaultSession {
+    return try {
+      val accounts = decryptPayloadWithDek(envelope, dek)
+      DecryptedVaultSession(accounts = accounts, dekBytes = dek)
+    } catch (e: Exception) {
+      dek.fill(0)
+      throw e
+    }
+  }
+
   private fun encryptPayloadBytes(
     accounts: List<AccountEntry>,
     dek: ByteArray,
     iv: ByteArray,
     timestamp: Long,
   ): ByteArray {
+    require(iv.size == GCM_IV_SIZE_BYTES) { "Invalid GCM IV length." }
     val payloadJson = payloadAdapter.toJson(VaultPayload(accounts = accounts, updatedAt = timestamp))
     val plaintext = payloadJson.toByteArray(StandardCharsets.UTF_8)
-    val dataCipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
-    dataCipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(dek, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
-    dataCipher.updateAAD(PAYLOAD_AAD)
-    return dataCipher.doFinal(plaintext)
+    return try {
+      val dataCipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
+      dataCipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(dek, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
+      dataCipher.updateAAD(PAYLOAD_AAD)
+      dataCipher.doFinal(plaintext)
+    } finally {
+      plaintext.fill(0)
+    }
   }
 
   private fun wrapDek(
@@ -197,15 +282,18 @@ class AesVaultCryptoEngine(
     aad: ByteArray,
     iterations: Int,
   ): WrappedKeySlot {
+    require(iterations in MIN_PBKDF2_ITERATIONS..MAX_PBKDF2_ITERATIONS) {
+      "PBKDF2 iteration count out of safe bounds."
+    }
     val salt = ByteArray(SALT_SIZE_BYTES).also { secureRandom.nextBytes(it) }
     val iv = ByteArray(GCM_IV_SIZE_BYTES).also { secureRandom.nextBytes(it) }
+    val secretBytes = secret.toByteArray(StandardCharsets.UTF_8)
     val kek =
-      pbkdf2HmacSha256(
-        secret.toByteArray(StandardCharsets.UTF_8),
-        salt,
-        iterations,
-        AES_KEY_SIZE_BYTES,
-      )
+      try {
+        pbkdf2HmacSha256(secretBytes, salt, iterations, AES_KEY_SIZE_BYTES)
+      } finally {
+        secretBytes.fill(0)
+      }
     return try {
       val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
       cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(kek, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
@@ -228,16 +316,17 @@ class AesVaultCryptoEngine(
     aad: ByteArray,
     failureMessage: String,
   ): ByteArray {
+    validateKeySlot(slot)
     val salt = Base64Codec.decode(slot.saltBase64)
     val iv = Base64Codec.decode(slot.ivBase64)
     val wrapped = Base64Codec.decode(slot.wrappedKeyBase64)
+    val secretBytes = secret.toByteArray(StandardCharsets.UTF_8)
     val kek =
-      pbkdf2HmacSha256(
-        secret.toByteArray(StandardCharsets.UTF_8),
-        salt,
-        slot.kdfIterations,
-        AES_KEY_SIZE_BYTES,
-      )
+      try {
+        pbkdf2HmacSha256(secretBytes, salt, slot.kdfIterations, AES_KEY_SIZE_BYTES)
+      } finally {
+        secretBytes.fill(0)
+      }
     return try {
       val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
       cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(kek, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
@@ -257,12 +346,19 @@ class AesVaultCryptoEngine(
     dek: ByteArray,
   ): List<AccountEntry> {
     val dataIv = Base64Codec.decode(envelope.dataIvBase64)
+    if (dataIv.size != GCM_IV_SIZE_BYTES) {
+      throw VaultAuthenticationException("Invalid payload GCM nonce length.")
+    }
     val ciphertext = Base64Codec.decode(envelope.ciphertextBase64)
+    if (ciphertext.size < GCM_TAG_BITS / 8) {
+      throw VaultAuthenticationException("Truncated vault ciphertext.")
+    }
+    var plaintext: ByteArray? = null
     return try {
       val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
       cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(dek, "AES"), GCMParameterSpec(GCM_TAG_BITS, dataIv))
       cipher.updateAAD(PAYLOAD_AAD)
-      val plaintext = cipher.doFinal(ciphertext)
+      plaintext = cipher.doFinal(ciphertext)
       val json = String(plaintext, StandardCharsets.UTF_8)
       val payload =
         payloadAdapter.fromJson(json)
@@ -270,6 +366,8 @@ class AesVaultCryptoEngine(
       payload.accounts
     } catch (e: AEADBadTagException) {
       throw VaultAuthenticationException("Vault ciphertext integrity check failed.", e)
+    } finally {
+      plaintext?.fill(0)
     }
   }
 
@@ -277,12 +375,38 @@ class AesVaultCryptoEngine(
     envelopeAdapter.toJson(envelope).toByteArray(StandardCharsets.UTF_8)
 
   fun parseEnvelope(bytes: ByteArray): EncryptedVaultEnvelope {
+    require(bytes.isNotEmpty() && bytes.size <= MAX_ENVELOPE_BYTES) {
+      "Vault file size is invalid or exceeds safety limit."
+    }
     val json = String(bytes, StandardCharsets.UTF_8)
     val parsed =
       envelopeAdapter.fromJson(json)
         ?: throw IllegalArgumentException("Unrecognized vault file format.")
     require(parsed.magic == "KRYPTON_VAULT_AES256") { "Invalid Krypton Vault signature." }
+    require(parsed.version in 1..2) { "Unsupported vault envelope version." }
+    require(parsed.kdfAlgorithm == "PBKDF2WithHmacSHA256") { "Unsupported KDF algorithm." }
+    require(parsed.cipherAlgorithm == CIPHER_TRANSFORMATION) { "Unsupported cipher algorithm." }
+    val dataIv = Base64Codec.decode(parsed.dataIvBase64)
+    require(dataIv.size == GCM_IV_SIZE_BYTES) { "Invalid payload GCM IV size." }
+    val ciphertext = Base64Codec.decode(parsed.ciphertextBase64)
+    require(ciphertext.size >= GCM_TAG_BITS / 8) { "Invalid vault ciphertext length." }
+    validateKeySlot(parsed.imeiSlot)
+    parsed.recoverySlot?.let { validateKeySlot(it) }
     return parsed
+  }
+
+  private fun validateKeySlot(slot: WrappedKeySlot) {
+    require(slot.kdfIterations in MIN_PBKDF2_ITERATIONS..MAX_PBKDF2_ITERATIONS) {
+      "Invalid KDF iteration count in vault header."
+    }
+    val salt = Base64Codec.decode(slot.saltBase64)
+    require(salt.size >= SALT_SIZE_BYTES) { "Cryptographic salt is too short." }
+    val iv = Base64Codec.decode(slot.ivBase64)
+    require(iv.size == GCM_IV_SIZE_BYTES) { "Invalid key slot GCM IV size." }
+    val wrapped = Base64Codec.decode(slot.wrappedKeyBase64)
+    require(wrapped.size >= AES_KEY_SIZE_BYTES + GCM_TAG_BITS / 8) {
+      "Invalid wrapped key slot length."
+    }
   }
 
   private fun buildImeiSecret(normalizedImei: String, secondaryPin: String?): String =
@@ -291,6 +415,9 @@ class AesVaultCryptoEngine(
     } else {
       "KRYPTON-IMEI:$normalizedImei"
     }
+
+  private fun buildHardwareKeySecret(deviceSecretHex: String, ownerPin: String): String =
+    "KRYPTON-HWKEY:$deviceSecretHex|PIN:$ownerPin"
 
   private fun buildRecoverySecret(recoveryPin: String): String =
     "KRYPTON-RECOVERY-PIN:$recoveryPin"
@@ -372,6 +499,7 @@ private object Base64Codec {
   fun decode(input: String): ByteArray {
     val clean = input.trim().filterNot { it.isWhitespace() }
     if (clean.isEmpty()) return ByteArray(0)
+    require(clean.length % 4 == 0) { "Malformed Base64 length." }
     val padding =
       when {
         clean.endsWith("==") -> 2
@@ -382,10 +510,10 @@ private object Base64Codec {
     var outIdx = 0
     var i = 0
     while (i < clean.length) {
-      val c0 = DECODE_TABLE[clean[i].code]
-      val c1 = DECODE_TABLE[clean[i + 1].code]
-      val c2 = if (clean[i + 2] == '=') 0 else DECODE_TABLE[clean[i + 2].code]
-      val c3 = if (clean[i + 3] == '=') 0 else DECODE_TABLE[clean[i + 3].code]
+      val c0 = decodeChar(clean[i])
+      val c1 = decodeChar(clean[i + 1])
+      val c2 = if (clean[i + 2] == '=' && i + 4 == clean.length) 0 else decodeChar(clean[i + 2])
+      val c3 = if (clean[i + 3] == '=' && i + 4 == clean.length) 0 else decodeChar(clean[i + 3])
       val triple = (c0 shl 18) or (c1 shl 12) or (c2 shl 6) or c3
 
       out[outIdx++] = ((triple shr 16) and 0xFF).toByte()
@@ -398,5 +526,13 @@ private object Base64Codec {
       i += 4
     }
     return out
+  }
+
+  private fun decodeChar(ch: Char): Int {
+    val code = ch.code
+    require(code in 0 until DECODE_TABLE.size && DECODE_TABLE[code] >= 0) {
+      "Invalid Base64 character."
+    }
+    return DECODE_TABLE[code]
   }
 }

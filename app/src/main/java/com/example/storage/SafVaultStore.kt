@@ -10,6 +10,8 @@ import com.example.model.VaultFolderInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+import java.io.ByteArrayOutputStream
+
 class SafVaultStore(
   private val context: Context,
   private val cryptoEngine: AesVaultCryptoEngine,
@@ -17,6 +19,7 @@ class SafVaultStore(
   companion object {
     const val VAULT_FILE_NAME = "krypton_vault.aes"
     private const val VAULT_MIME_TYPE = "application/octet-stream"
+    private const val MAX_VAULT_FILE_BYTES = AesVaultCryptoEngine.MAX_ENVELOPE_BYTES
   }
 
   fun persistTreePermission(treeUri: Uri) {
@@ -113,7 +116,21 @@ class SafVaultStore(
     val stream =
       context.contentResolver.openInputStream(documentUri)
         ?: throw IllegalStateException("Could not open SD card vault file for reading.")
-    return stream.use { it.readBytes() }
+    return stream.use { input ->
+      val out = ByteArrayOutputStream()
+      val buffer = ByteArray(8192)
+      var total = 0
+      while (true) {
+        val read = input.read(buffer)
+        if (read == -1) break
+        total += read
+        if (total > MAX_VAULT_FILE_BYTES) {
+          throw IllegalStateException("Vault file exceeds maximum allowed size.")
+        }
+        out.write(buffer, 0, read)
+      }
+      out.toByteArray()
+    }
   }
 
   private fun createVaultDocument(treeUri: Uri): Uri? {

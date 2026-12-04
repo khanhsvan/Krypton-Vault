@@ -46,16 +46,20 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AppThemeMode
 import com.example.ui.components.CipherStatusBadge
+import com.example.ui.components.LanguageModeChip
 import com.example.ui.components.ObsidianBackdrop
 import com.example.ui.components.ThemeModeChip
 import com.example.ui.theme.ObsidianCanvas
 import com.example.ui.theme.TextPrimaryDark
+import com.example.util.AppLanguage
 
 @Composable
 fun SetupScreen(
   errorMessage: String?,
   themeMode: AppThemeMode,
+  appLanguage: AppLanguage,
   onCycleThemeMode: () -> Unit,
+  onCycleLanguage: () -> Unit,
   onSelectSdFolder: () -> Unit,
 ) {
   ObsidianBackdrop {
@@ -82,7 +86,13 @@ fun SetupScreen(
             text = stringResource(R.string.app_name),
             style = MaterialTheme.typography.titleLarge,
           )
-          ThemeModeChip(themeMode = themeMode, onClick = onCycleThemeMode)
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            LanguageModeChip(language = appLanguage, onClick = onCycleLanguage)
+            ThemeModeChip(themeMode = themeMode, onClick = onCycleThemeMode)
+          }
         }
 
         // Atmospheric Hero Card
@@ -95,7 +105,7 @@ fun SetupScreen(
         ) {
           Image(
             painter = painterResource(id = R.drawable.krypton_vault_hero_1796351475883),
-            contentDescription = "Krypton Vault security vault",
+            contentDescription = stringResource(R.string.setup_banner_cd),
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
           )
@@ -150,21 +160,18 @@ fun SetupScreen(
 
         SecurityPillarCard(
           icon = Icons.Filled.SdStorage,
-          title = "Survives Factory Resets",
-          description =
-            "Stores a single encrypted container (krypton_vault.aes) on your removable SD card via Storage Access Framework.",
+          title = stringResource(R.string.pillar_sd_title),
+          description = stringResource(R.string.pillar_sd_desc),
         )
         SecurityPillarCard(
           icon = Icons.Filled.EnhancedEncryption,
-          title = "AES-256-GCM Authenticated Cipher",
-          description =
-            "Every credential update derives a 256-bit key with 310,000 PBKDF2-SHA256 rounds and a fresh 12-byte GCM IV.",
+          title = stringResource(R.string.pillar_aes_title),
+          description = stringResource(R.string.pillar_aes_desc),
         )
         SecurityPillarCard(
           icon = Icons.Filled.SimCard,
-          title = "Hardware IMEI Authentication",
-          description =
-            "Binds decryption to your device IMEI—auto-read on permitted Android versions or verified via *#06#.",
+          title = stringResource(R.string.pillar_auth_title),
+          description = stringResource(R.string.pillar_auth_desc),
         )
 
         Spacer(modifier = Modifier.height(4.dp))
