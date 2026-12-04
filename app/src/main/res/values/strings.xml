@@ -1,0 +1,58 @@
+<resources>
+    <string name="app_name">Krypton Vault</string>
+    <string name="tagline_security">AES-256-GCM • SD Card Persistent • IMEI Bound</string>
+
+    <!-- Setup & SAF -->
+    <string name="setup_title">Bind Your SD Card Vault</string>
+    <string name="setup_subtitle">Store all accounts in an AES-256 encrypted file on your removable SD card so your credentials survive factory resets and device wipes.</string>
+    <string name="select_sd_folder">Select SD Card Folder</string>
+    <string name="change_sd_folder">Change SD Card Folder</string>
+    <string name="create_new_vault">Create Encrypted Vault</string>
+    <string name="restore_existing_vault">Unlock Existing SD Vault</string>
+    <string name="vault_detected_badge">Existing Vault Detected</string>
+    <string name="new_vault_badge">New Vault Location Ready</string>
+
+    <!-- IMEI Authentication -->
+    <string name="imei_label">Device IMEI (15 Digits)</string>
+    <string name="imei_hint">Enter 15-digit IMEI from *#06#</string>
+    <string name="auto_read_imei">Auto-Read Device IMEI</string>
+    <string name="imei_dial_instruction">Android 10+ restricts direct IMEI reads. Dial *#06# in your phone dialer to verify your hardware IMEI.</string>
+    <string name="imei_auto_supported">Hardware IMEI auto-read available on this Android version.</string>
+    <string name="imei_luhn_valid">Luhn checksum verified</string>
+    <string name="imei_luhn_invalid">Invalid 15-digit IMEI checksum</string>
+    <string name="secondary_pin_label">Optional Master PIN (Extra Defense)</string>
+    <string name="secondary_pin_toggle">Add Master PIN alongside Device IMEI</string>
+    <string name="secondary_pin_hint">Required in addition to IMEI if enabled</string>
+    <string name="unlock_vault_action">Authenticate &amp; Decrypt</string>
+    <string name="lock_vault_action">Lock Vault</string>
+
+    <!-- Dashboard & Accounts -->
+    <string name="nav_vault">Vault</string>
+    <string name="nav_generator">Generator</string>
+    <string name="nav_security">Security</string>
+    <string name="search_accounts_hint">Search services, usernames, or notes…</string>
+    <string name="add_account">Add Account</string>
+    <string name="edit_account">Edit Account</string>
+    <string name="delete_account">Delete Account</string>
+    <string name="empty_vault_title">Vault Is Empty</string>
+    <string name="empty_vault_subtitle">Tap Add Account to encrypt and write your first credential to the SD card.</string>
+    <string name="empty_search_title">No Matching Accounts</string>
+    <string name="empty_search_subtitle">Try clearing your search filter or switching category.</string>
+
+    <!-- Password Generator -->
+    <string name="generator_title">Cryptographic Generator</string>
+    <string name="generator_subtitle">Generate high-entropy passwords locally using SecureRandom.</string>
+    <string name="copy_password">Copy Password</string>
+    <string name="regenerate_password">Regenerate</string>
+    <string name="use_in_account">Save as Account</string>
+
+    <!-- Security Settings -->
+    <string name="security_title">Vault Security</string>
+    <string name="auto_lock_title">Auto-Lock Inactivity Timer</string>
+    <string name="lock_on_background_title">Lock Immediately on Background</string>
+    <string name="lock_on_background_desc">Clears decrypted memory when leaving the app</string>
+    <string name="screen_shield_title">Screenshot &amp; Preview Shield</string>
+    <string name="screen_shield_desc">Blocks screenshots and hides content on mirrored/streaming displays (off by default)</string>
+    <string name="sd_location_title">SD Card Storage Location</string>
+    <string name="export_backup_action">Export Encrypted Copy</string>
+</resources>

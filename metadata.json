@@ -1,0 +1,6 @@
+{
+  "name": "Krypton Vault",
+  "description": "AES-256-GCM encrypted offline account vault stored on your SD card and protected by device IMEI authentication.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
